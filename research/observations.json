@@ -1,0 +1,29 @@
+{
+  "capturedAt": "2026-10-03",
+  "scope": "Unauthenticated browser requests and public client JavaScript only",
+  "primaryOrigin": "https://www.clubhouse.com",
+  "clientVersionObserved": "22.2.0",
+  "sources": [
+    "https://www.clubhouseapi.com/_next/static/chunks/2g12grilkkngb.js",
+    "https://www.clubhouseapi.com/_next/static/chunks/0en7mumsx76vb.js"
+  ],
+  "observations": [
+    {"method":"POST","path":"/web_api/me","origin":"https://www.clubhouse.com","status":403,"contentType":"application/json","body":{"detail":"Authentication credentials were not provided."}},
+    {"method":"POST","path":"/web_api/get_feed_v3","origin":"https://www.clubhouse.com","status":403,"contentType":"application/json","body":{"detail":"Authentication credentials were not provided."}},
+    {"method":"POST","path":"/web_api/get_conversations","origin":"https://www.clubhouse.com","status":403,"contentType":"application/json","body":{"detail":"Authentication credentials were not provided."}},
+    {"method":"POST","path":"/web_api/get_profile","origin":"https://www.clubhouse.com","status":401,"contentType":"application/json","body":{"detail":"Authentication credentials were not provided."}},
+    {"method":"POST","path":"/web_api/search","origin":"https://www.clubhouse.com","status":401,"contentType":"application/json","body":{"detail":"Authentication credentials were not provided."}},
+    {"method":"POST","path":"/web_api/me","origin":"https://www.clubhouseapi.com","status":503,"contentType":"text/html","bodySummary":"Application temporarily unavailable"},
+    {"method":"POST","path":"/web_api/get_feed_v3","origin":"https://www.clubhouseapi.com","status":503,"contentType":"text/html","bodySummary":"Application temporarily unavailable"},
+    {"method":"POST","path":"/web_api/get_conversations","origin":"https://www.clubhouseapi.com","status":503,"contentType":"text/html","bodySummary":"Application temporarily unavailable"}
+  ],
+  "knownUnknowns": [
+    "Authenticated session cookie name and server-side expiration/revocation semantics",
+    "Successful authenticated responses and complete entity schemas",
+    "Server validation requirements, allowed enums, numeric ID bounds and pagination guarantees",
+    "Upstream rate limits and real-time heartbeat intervals",
+    "Media transport, codecs, audio negotiation and playback",
+    "Availability of all client-derived operations beyond the five probed account routes"
+  ],
+  "interpretation": "Authentication errors prove route responses, not successful authenticated capability. Client-built payloads are contract evidence, not proof of server-required fields. Do not assume the alias origin is interchangeable with the primary origin."
+}

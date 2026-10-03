@@ -1,0 +1,265 @@
+import { chromium } from 'playwright';
+import { BASE_URL, WEB_VERSION, compileContract, loadSpecification } from './contract.mjs';
+import { LocalError, browserCookiesToJar, resolveSessionFile, saveSession } from './session.mjs';
+
+export const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
+
+const AUTH_PATHS = new Map([
+  ['/web_api/start_phone_number_web_auth', 'start'],
+  ['/web_api/complete_phone_number_web_auth', 'complete'],
+  ['/web_api/resend_phone_number_auth', 'resend'],
+]);
+const CREDENTIAL_COOKIE_NAMES = new Set(['sessionid', 'csrftoken', '__cf_bm']);
+
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function fieldNames(value, prefix = '', depth = 0) {
+  if (!isObject(value) || depth > 3) return [];
+  const names = [];
+  for (const name of Object.keys(value).slice(0, 64)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name)) continue;
+    const path = prefix ? `${prefix}.${name}` : name;
+    names.push(path);
+    names.push(...fieldNames(value[name], path, depth + 1));
+  }
+  return names;
+}
+
+// Bodies are inspected transiently, never returned or retained in event records.
+export function authResponseMetadata(body, headers = []) {
+  const flags = {};
+  for (const name of ['success', 'is_verified']) {
+    if (isObject(body) && typeof body[name] === 'boolean') flags[name] = body[name];
+  }
+  const setCookieNames = new Set();
+  for (const header of headers) {
+    if (header.name?.toLowerCase() !== 'set-cookie' || typeof header.value !== 'string') continue;
+    const match = /^\s*([A-Za-z_][A-Za-z0-9_]{0,63})=/.exec(header.value);
+    if (match) setCookieNames.add(match[1]);
+  }
+  return { responseFields: fieldNames(body), flags, setCookieNames: [...setCookieNames] };
+}
+
+function cookieApplies(cookie, url, now) {
+  if (typeof cookie.value !== 'string' || !cookie.value || typeof cookie.domain !== 'string') return false;
+  const domain = cookie.domain.replace(/^\./, '').toLowerCase();
+  if (cookie.domain.startsWith('.')) {
+    if (url.hostname !== domain && !url.hostname.endsWith(`.${domain}`)) return false;
+  } else if (url.hostname !== domain) return false;
+  const path = cookie.path || '/';
+  if (url.pathname !== path && !(url.pathname.startsWith(path) && (path.endsWith('/') || url.pathname[path.length] === '/'))) return false;
+  if (!Number.isFinite(cookie.expires) || (cookie.expires !== -1 && cookie.expires * 1000 <= now)) return false;
+  return !cookie.secure || url.protocol === 'https:';
+}
+
+// The protected business response and both credential contexts are necessary.
+// Analytics cookies or an HTTP 200 by itself cannot authenticate a session.
+export function authenticatedSessionCookies(identity, cookies, now = Date.now()) {
+  if (!isObject(identity) || identity.success !== true || identity.error_message) return null;
+  const url = new URL(`${BASE_URL}/web_api/me`);
+  const applicable = cookies.filter((cookie) => cookieApplies(cookie, url, now));
+  if (!applicable.some((cookie) => cookie.name === 'sessionid' && cookie.secure === true && cookie.httpOnly === true)
+    || !applicable.some((cookie) => cookie.name === 'csrftoken')) return null;
+  return applicable.filter((cookie) => CREDENTIAL_COOKIE_NAMES.has(cookie.name));
+}
+
+async function beforeDeadline(promise, deadline) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new LocalError('LOGIN_TIMEOUT', 'Authentication was not confirmed within the bounded login window. No session was exported.')), Math.max(1, deadline - Date.now()));
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function authExchangeVerified(events, truncated = false) {
+  if (truncated) return false;
+  if (!events.length) return true; // Existing-session verification requires the separate protected-me predicate.
+  const last = events.at(-1);
+  return last.phase === 'complete' && last.method === 'POST' && last.status >= 200 && last.status < 300
+    && last.metadataComplete === true && last.flags?.is_verified === true && last.flags.success !== false;
+}
+
+function observeAuthExchange(context, deadline) {
+  const events = [];
+  const requests = new Map();
+  const pending = new Set();
+  let active = true;
+  let truncated = false;
+  const onRequest = (request) => {
+    if (!active || Date.now() >= deadline) return;
+    let url;
+    try { url = new URL(request.url()); } catch { return; }
+    const phase = url.origin === BASE_URL && AUTH_PATHS.get(url.pathname);
+    if (!phase) return;
+    if (events.length >= 128) { truncated = true; return; }
+    let fields = [];
+    try { fields = fieldNames(request.postDataJSON()); } catch {
+      // Some browser requests use form encoding. Only names survive this scope.
+      try {
+        const type = request.headers()['content-type'] ?? '';
+        if (type.includes('application/x-www-form-urlencoded')) {
+          fields = [...new Set(new URLSearchParams(request.postData() ?? '').keys())]
+            .filter((name) => /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name)).slice(0, 64);
+        }
+      } catch {}
+    }
+    const event = { phase, method: request.method(), path: url.pathname, requestFields: fields };
+    events.push(event);
+    requests.set(request, event);
+  };
+  const onResponse = (response) => {
+    const event = requests.get(response.request());
+    requests.delete(response.request());
+    if (!active || !event || Date.now() >= deadline) return;
+    event.status = response.status();
+    const eventDeadline = Math.min(deadline, Date.now() + 5_000);
+    const task = (async () => {
+      try {
+        const headers = await beforeDeadline(response.headersArray(), eventDeadline);
+        if (!active || Date.now() >= eventDeadline) return;
+        Object.assign(event, authResponseMetadata(null, headers));
+        const type = headers.find(({ name }) => name.toLowerCase() === 'content-type')?.value ?? '';
+        if (/\bapplication\/(?:[a-z0-9.+-]+\+)?json\b/i.test(type)) {
+          const body = await beforeDeadline(response.json(), eventDeadline);
+          if (!active || Date.now() >= eventDeadline) return;
+          Object.assign(event, authResponseMetadata(body, headers));
+        }
+        event.metadataComplete = true;
+      } catch {
+        // A missing/late body is incomplete evidence, not an unhandled event error.
+        if (active) event.metadataComplete = false;
+      }
+    })();
+    pending.add(task);
+    void task.finally(() => pending.delete(task));
+  };
+  context.on('request', onRequest);
+  context.on('response', onResponse);
+  return {
+    async settle() {
+      await beforeDeadline(Promise.all([...pending]), deadline);
+    },
+    verified() {
+      return authExchangeVerified(events, truncated);
+    },
+    result() {
+      return {
+        transport: 'cookie',
+        sessionCookie: 'sessionid',
+        completionObserved: events.some((event) => event.phase === 'complete' && Number.isInteger(event.status)),
+        cookieIssuedObserved: events.some((event) => event.phase === 'complete' && event.flags?.is_verified === true && event.setCookieNames?.includes('sessionid')),
+        events: events.map((event) => ({ ...event })),
+      };
+    },
+    stop() {
+      active = false;
+      context.off('request', onRequest);
+      context.off('response', onResponse);
+      requests.clear();
+    },
+  };
+}
+
+export async function login({ sessionFile = resolveSessionFile(), timeoutMs = LOGIN_TIMEOUT_MS, notify = () => {} } = {}) {
+  if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) throw new Error('Login timeout must be a positive integer.');
+  const deadline = Date.now() + timeoutMs;
+  let browser;
+  let exchange;
+  try {
+    browser = await chromium.launch({ channel: 'chrome', headless: false, timeout: Math.min(30_000, timeoutMs) });
+  } catch {
+    try {
+      browser = await chromium.launch({ headless: false, timeout: Math.min(30_000, Math.max(1, deadline - Date.now())) });
+    } catch {
+      throw new LocalError('BROWSER_UNAVAILABLE', 'Could not launch installed Google Chrome or managed Chromium. Install Chrome, or run npx playwright install chromium, then npm run login.');
+    }
+  }
+  try {
+    const context = await browser.newContext();
+    exchange = observeAuthExchange(context, deadline);
+    const page = await context.newPage();
+    notify('Complete Clubhouse sign-in directly in the opened browser. Type your phone number and SMS code there, not into MCP tools. Complete any normal CAPTCHA yourself.');
+    notify("Before pressing Next, select your phone number's actual country/region; do not leave the default USA selection for a number from another region. The USA and Canada share +1, but the region selection still matters. If the selector supplies the country code, enter the national number without duplicating that code.");
+    notify('If no SMS arrives, check the selected country/region and number format, then check whether the website reached the code-entry screen or showed an error. Do not repeatedly press Next or resend automatically.');
+    await page.goto(`${BASE_URL}/signin`, { waitUntil: 'domcontentloaded', timeout: Math.min(30_000, Math.max(1, deadline - Date.now())) });
+    while (Date.now() < deadline) {
+      if (!browser.isConnected() || page.isClosed()) throw new LocalError('LOGIN_CANCELLED', 'The login browser was closed before authentication was confirmed. Run npm run login again.');
+      const cookies = await context.cookies(`${BASE_URL}/web_api/me`);
+      const csrf = cookies.find((cookie) => cookie.name === 'csrftoken'
+        && cookieApplies(cookie, new URL(`${BASE_URL}/web_api/me`), Date.now()));
+      if (csrf && cookies.some((cookie) => cookie.name === 'sessionid' && cookie.secure && cookie.httpOnly
+        && cookieApplies(cookie, new URL(`${BASE_URL}/web_api/me`), Date.now()))) {
+        let response;
+        let verifiedJar;
+        try {
+          // BrowserContext.request shares and updates this browser's cookie storage.
+          response = await context.request.post(`${BASE_URL}/web_api/me`, {
+            data: {},
+            headers: {
+              Accept: 'application/json',
+              'X-CSRFToken': csrf.value,
+              'CH-Web-Version': WEB_VERSION,
+              'CH-Web-AppVersion': WEB_VERSION,
+              Origin: BASE_URL,
+              Referer: `${BASE_URL}/`,
+            },
+            maxRedirects: 0,
+            timeout: Math.min(5_000, Math.max(1, deadline - Date.now())),
+          });
+          const contentType = response.headers()['content-type'] ?? '';
+          if (response.ok() && /\bapplication\/(?:[a-z0-9.+-]+\+)?json\b/i.test(contentType)) {
+            const identity = await beforeDeadline(response.json(), deadline);
+            const credentials = authenticatedSessionCookies(identity, await context.cookies(`${BASE_URL}/web_api/me`));
+            if (!credentials) throw new Error('Protected identity or credential context was not confirmed.');
+            await exchange.settle();
+            if (!exchange.verified()) throw new Error('Phone verification completion was not confirmed.');
+            const operations = compileContract(await loadSpecification());
+            const urls = [...operations.values()].map(({ path }) => `${BASE_URL}${path.replace(/\{[^}]+\}/g, 'cookie-scope-probe')}`);
+            const jar = await browserCookiesToJar(credentials, [`${BASE_URL}/`, ...urls]);
+            const savedCookies = await jar.getCookies(`${BASE_URL}/web_api/me`);
+            if (!savedCookies.some((cookie) => cookie.key === 'sessionid' && cookie.secure && cookie.httpOnly)
+              || !savedCookies.some((cookie) => cookie.key === 'csrftoken')) {
+              throw new LocalError('LOGIN_NOT_AUTHENTICATED', 'The browser did not provide applicable sessionid and CSRF cookies after the authentication check. No session was exported.');
+            }
+            if (Date.now() >= deadline) throw new LocalError('LOGIN_TIMEOUT', 'The bounded login window expired before session export. No session was exported.');
+            verifiedJar = jar;
+          }
+        } catch (error) {
+          if (error instanceof LocalError) throw error;
+          // Normal unauthenticated/network responses while a human signs in are not authentication proof.
+        } finally {
+          await response?.dispose().catch(() => {});
+        }
+        if (verifiedJar) {
+          await exchange.settle();
+          if (!exchange.verified()) throw new LocalError('LOGIN_NOT_AUTHENTICATED', 'The phone authentication flow did not complete successfully. No session was exported.');
+          if (Date.now() >= deadline) throw new LocalError('LOGIN_TIMEOUT', 'The bounded login window expired before session export. No session was exported.');
+          const credentialExchange = exchange.result();
+          exchange.stop();
+          // No storage error may be mistaken for a transient browser/network failure.
+          await saveSession(sessionFile, verifiedJar);
+          notify(credentialExchange.completionObserved && credentialExchange.cookieIssuedObserved
+            ? 'Server-issued sessionid cookie exchange observed; /web_api/me confirmed business success. Credential cookies were saved in OS-protected storage; no values are printed.'
+            : 'Existing session verified by /web_api/me business success with sessionid and CSRF context. No complete new cookie exchange is claimed. Credential cookies were saved in OS-protected storage; no values are printed.');
+          return { ok: true, authenticated: true, credentialExchange };
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, Math.min(2_000, Math.max(1, deadline - Date.now()))));
+    }
+    throw new LocalError('LOGIN_TIMEOUT', 'Authentication was not confirmed within the bounded login window. No session was exported. Run npm run login and complete normal browser sign-in.');
+  } catch (error) {
+    if (error instanceof LocalError) throw error;
+    throw new LocalError('LOGIN_FAILED', 'The browser login could not complete. Check connectivity and complete normal sign-in; then run npm run login again.');
+  } finally {
+    exchange?.stop();
+    await browser.close().catch(() => {});
+  }
+}

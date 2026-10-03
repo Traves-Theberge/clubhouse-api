@@ -1,0 +1,243 @@
+{
+  "capturedAt": "2026-10-03",
+  "purpose": "Missing error bodies and live website request metadata",
+  "targetedDiagnostics": [
+    {
+      "operation": "get_channel_messages",
+      "ok": false,
+      "status": 400,
+      "error": {
+        "code": "UPSTREAM_HTTP_ERROR",
+        "message": "The upstream rejected this call. Inspect the untrusted response data and correct the request; verify remote state before repeating a write."
+      },
+      "upstreamError": {
+        "success": false,
+        "error_message": ""
+      },
+      "successResponseFields": null,
+      "containsMessageArray": null,
+      "transport": {
+        "method": "GET",
+        "path": "/web_api/get_channel_messages",
+        "queryParameterNames": [
+          "channel"
+        ],
+        "requestBodyFields": [],
+        "requestHeaderNames": [
+          "Accept",
+          "Cookie",
+          "CH-Web-Version",
+          "CH-Web-AppVersion",
+          "Origin",
+          "Referer",
+          "X-CSRFToken"
+        ],
+        "status": 400,
+        "contentType": "application/json",
+        "retryAfter": null,
+        "requestId": null,
+        "deprecation": null,
+        "sunset": null
+      }
+    },
+    {
+      "operation": "get_fof_match",
+      "ok": false,
+      "status": 404,
+      "error": {
+        "code": "UPSTREAM_NON_JSON",
+        "message": "The upstream did not return JSON. Run npm run status, check service availability, or refresh login. The response body is not exposed."
+      },
+      "upstreamError": null,
+      "successResponseFields": null,
+      "containsMessageArray": null,
+      "transport": {
+        "method": "POST",
+        "path": "/web_api/get_friend_zone_match",
+        "queryParameterNames": [],
+        "requestBodyFields": [],
+        "requestHeaderNames": [
+          "Accept",
+          "Cookie",
+          "CH-Web-Version",
+          "CH-Web-AppVersion",
+          "Origin",
+          "Referer",
+          "X-CSRFToken",
+          "Content-Type"
+        ],
+        "status": 404,
+        "contentType": "text/html; charset=utf-8",
+        "retryAfter": null,
+        "requestId": null,
+        "deprecation": null,
+        "sunset": null,
+        "errorPageTitle": null
+      }
+    },
+    {
+      "operation": "house_messages",
+      "ok": true,
+      "status": 200,
+      "error": null,
+      "upstreamError": null,
+      "successResponseFields": [
+        "success"
+      ],
+      "containsMessageArray": false,
+      "transport": {
+        "method": "POST",
+        "path": "/web_api/get_social_club_messages",
+        "queryParameterNames": [],
+        "requestBodyFields": [
+          "social_club_id"
+        ],
+        "requestHeaderNames": [
+          "Accept",
+          "Cookie",
+          "CH-Web-Version",
+          "CH-Web-AppVersion",
+          "Origin",
+          "Referer",
+          "X-CSRFToken",
+          "Content-Type"
+        ],
+        "status": 200,
+        "contentType": "application/json",
+        "retryAfter": null,
+        "requestId": null,
+        "deprecation": null,
+        "sunset": null
+      }
+    }
+  ],
+  "websiteCapture": {
+    "pagesVisited": [
+      "home"
+    ],
+    "records": [
+      {
+        "phase": "home",
+        "path": "/__log",
+        "method": "POST",
+        "blocked": true
+      },
+      {
+        "phase": "home",
+        "path": "/web_api/me",
+        "method": "POST",
+        "status": 200,
+        "queryParameterNames": [],
+        "requestBodyFields": [],
+        "clientHeaders": {
+          "ch-web-appversion": "22.2.0",
+          "ch-web-version": "22.2.0"
+        },
+        "responseFields": [
+          "needs_age_verification",
+          "requested_following_ids",
+          "has_unread_notifications",
+          "notifications_enabled",
+          "user_profile",
+          "following_ids",
+          "blocked_ids",
+          "eligible_for_topics_upsell",
+          "can_toggle_message_requests",
+          "is_admin",
+          "email",
+          "is_under_18",
+          "is_new",
+          "phone_number",
+          "auto_join_after_preview_for_x_seconds",
+          "enable_sound_effect",
+          "pubnub_token",
+          "pubnub_origin",
+          "can_delete_contacts",
+          "user_settings",
+          "feature_flags",
+          "experiments",
+          "paid_ua_ad_set_ids",
+          "default_room_title_options",
+          "has_unread_user_profile_actions",
+          "blockchain_config",
+          "connected_wallets",
+          "is_onboarding",
+          "unread_conversations_count",
+          "force_refresh_feed",
+          "should_show_explore_public_hallway",
+          "should_show_explore_search_bar",
+          "common_topic_toast_duration_ms",
+          "anonymous_settings",
+          "revenue_cat_custom_attributes",
+          "incentive_invite_referral_counts",
+          "success"
+        ],
+        "contentType": "application/json"
+      },
+      {
+        "phase": "home",
+        "path": "/web_api/get_conversations",
+        "method": "POST",
+        "status": 200,
+        "queryParameterNames": [],
+        "requestBodyFields": [
+          "is_private_only"
+        ],
+        "clientHeaders": {
+          "ch-web-appversion": "22.2.0",
+          "ch-web-version": "22.2.0"
+        },
+        "responseFields": [
+          "success",
+          "conversations",
+          "next_cursor",
+          "new_dm_requests_count"
+        ],
+        "contentType": "application/json"
+      },
+      {
+        "phase": "home",
+        "path": "/__log",
+        "method": "POST",
+        "blocked": true
+      },
+      {
+        "phase": "home",
+        "path": "/web_api/get_feed_v3",
+        "method": "POST",
+        "status": 200,
+        "queryParameterNames": [],
+        "requestBodyFields": [],
+        "clientHeaders": {
+          "ch-web-appversion": "22.2.0",
+          "ch-web-version": "22.2.0"
+        },
+        "responseFields": [
+          "items",
+          "available_topics",
+          "next_cursor"
+        ],
+        "contentType": "application/json"
+      },
+      {
+        "phase": "home",
+        "path": "/__log",
+        "method": "POST",
+        "blocked": true
+      },
+      {
+        "phase": "home",
+        "path": "/__log",
+        "method": "POST",
+        "blocked": true
+      }
+    ],
+    "legacyWrappersCalled": [],
+    "writeRequestsDispatched": false
+  },
+  "limitations": [
+    "No cookie/header values, account identifiers or content values are stored.",
+    "The website capture covered the home page only; no conclusion is drawn about callers in all other pages.",
+    "A shared chunk export without a local caller is not proof an endpoint is obsolete."
+  ]
+}

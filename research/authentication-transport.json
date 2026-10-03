@@ -1,0 +1,58 @@
+{
+  "capturedAt": "2026-10-03",
+  "origin": "https://www.clubhouse.com",
+  "transport": "Browser cookies plus matching CSRF header",
+  "sessionCredential": {
+    "cookieName": "sessionid",
+    "domain": "www.clubhouse.com",
+    "path": "/",
+    "httpOnly": true,
+    "secure": true,
+    "sameSite": "none",
+    "expirationObservation": "The inspected saved session had a finite expiration approximately seven days after login. This is a single observation, not a lifetime guarantee."
+  },
+  "csrf": {
+    "cookieName": "csrftoken",
+    "headerName": "X-CSRFToken",
+    "domain": "www.clubhouse.com",
+    "path": "/",
+    "httpOnlyObserved": false,
+    "secureObserved": false,
+    "meaning": "Browser-readable CSRF token, not a substitute for the authenticated session credential."
+  },
+  "challengeCookie": "__cf_bm",
+  "authenticatedVerification": {
+    "protectedEndpoint": "POST /web_api/me",
+    "status": 200,
+    "apiCallsAuthenticatedWithoutAuthorizationHeader": true
+  },
+  "exchangeEvidence": {
+    "manualBrowserLoginSucceeded": true,
+    "completedLoginHttpResponseCaptured": false,
+    "setCookieHeaderAtIssuanceCaptured": false,
+    "postLoginCredentialMetadataInspected": true,
+    "explanation": "The server-issued session credential was present after manual login and protected API requests accepted it. The initial challenge completion response was not recorded; its exact response headers/body must not be reconstructed from assumptions. Future login instrumentation records safe exchange metadata without values."
+  },
+  "tokenDistinctions": [
+    "web_rc_token authenticates the reCAPTCHA challenge; it is not the account session.",
+    "verification_code is the human-entered SMS code; it is not the account session.",
+    "sessionid is the observed browser session credential.",
+    "csrftoken is used for CSRF context and does not authenticate the account alone.",
+    "pubnub_token appeared in account data, but was not used as an Authorization header by the tested web API client. Do not substitute it for the session or claim a captured media-token exchange.",
+    "No OAuth authorization-code endpoint, bearer access-token exchange, or refresh-token flow was observed."
+  ],
+  "localStorageVerification": {
+    "platform": "win32",
+    "protection": "windows-dpapi-current-user",
+    "fileFormatVersion": 2,
+    "legacySessionMigratedWithoutBackup": true,
+    "protectedMeStatus": 200,
+    "protectedMeBusinessSuccess": true,
+    "protectedFeedStatus": 200,
+    "browserHelperExistingSessionVerified": true,
+    "newCompletionObservedBySmoke": false,
+    "macosNativeVerification": "pending",
+    "linuxNativeVerification": "pending"
+  },
+  "valuesRecorded": false
+}

@@ -1,0 +1,1106 @@
+{
+  "capturedAt": "2026-10-03",
+  "origin": "https://www.clubhouse.com",
+  "scope": "Authenticated read-only calls through the local client; no write tools invoked",
+  "summary": {
+    "attempted": 13,
+    "httpSuccess": 11,
+    "failed": 2,
+    "skipped": 2
+  },
+  "results": [
+    {
+      "operationId": "me",
+      "ok": true,
+      "status": 200,
+      "errorCode": null,
+      "observedResponseShape": {
+        "type": "object",
+        "keys": [
+          "needs_age_verification",
+          "requested_following_ids",
+          "has_unread_notifications",
+          "notifications_enabled",
+          "user_profile",
+          "following_ids",
+          "blocked_ids",
+          "eligible_for_topics_upsell",
+          "can_toggle_message_requests",
+          "is_admin",
+          "email",
+          "is_under_18",
+          "is_new",
+          "phone_number",
+          "auto_join_after_preview_for_x_seconds",
+          "enable_sound_effect",
+          "pubnub_token",
+          "pubnub_origin",
+          "can_delete_contacts",
+          "user_settings",
+          "feature_flags",
+          "experiments",
+          "paid_ua_ad_set_ids",
+          "default_room_title_options",
+          "has_unread_user_profile_actions",
+          "blockchain_config",
+          "connected_wallets",
+          "is_onboarding",
+          "unread_conversations_count",
+          "force_refresh_feed",
+          "should_show_explore_public_hallway",
+          "should_show_explore_search_bar",
+          "common_topic_toast_duration_ms",
+          "anonymous_settings",
+          "revenue_cat_custom_attributes",
+          "incentive_invite_referral_counts",
+          "success"
+        ]
+      }
+    },
+    {
+      "operationId": "get_feed",
+      "ok": true,
+      "status": 200,
+      "errorCode": null,
+      "observedResponseShape": {
+        "items": {
+          "type": "array",
+          "count": 13,
+          "item": {
+            "channel": {
+              "type": "object",
+              "keys": [
+                "creator_user_profile_id",
+                "channel_id",
+                "channel",
+                "topic",
+                "visited",
+                "privacy_settings",
+                "is_private",
+                "url",
+                "num_speakers",
+                "num_all",
+                "is_replay_enabled",
+                "users",
+                "social_club",
+                "logging_context",
+                "is_social_mode",
+                "is_active_trending_topic_channel"
+              ]
+            }
+          }
+        },
+        "available_topics": {
+          "type": "array",
+          "count": 8,
+          "item": {
+            "key": "string",
+            "display_name": "string"
+          }
+        },
+        "next_cursor": "string"
+      }
+    },
+    {
+      "operationId": "search",
+      "ok": true,
+      "status": 200,
+      "errorCode": null,
+      "observedResponseShape": {
+        "success": "boolean",
+        "items": {
+          "type": "array",
+          "count": 2,
+          "item": {
+            "logging_context": {
+              "type": "object",
+              "keys": [
+                "query",
+                "search_rank",
+                "query_id",
+                "entity",
+                "entity_id",
+                "result_object_id",
+                "type",
+                "other_user_id",
+                "search_tab"
+              ]
+            },
+            "user": {
+              "type": "object",
+              "keys": [
+                "user_id",
+                "name",
+                "photo_url",
+                "username",
+                "bio",
+                "twitter",
+                "follows_me",
+                "can_wave"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "operationId": "get_async_conversations",
+      "ok": true,
+      "status": 200,
+      "errorCode": null,
+      "observedResponseShape": {
+        "success": "boolean",
+        "conversations": {
+          "type": "array",
+          "count": 253,
+          "item": {
+            "conversation_id": "string",
+            "title": "string",
+            "summary": "string",
+            "time_created": "string",
+            "time_content_updated": "string",
+            "creator_user_profile": {
+              "type": "object",
+              "keys": [
+                "user_id",
+                "name",
+                "username",
+                "photo_url",
+                "bio",
+                "emoji"
+              ]
+            },
+            "social_club": {
+              "type": "object",
+              "keys": [
+                "social_club_id",
+                "name",
+                "is_membership_open",
+                "photo_url",
+                "share_url"
+              ]
+            },
+            "segments_authors": {
+              "type": "array",
+              "count": 1,
+              "item": {
+                "type": "object",
+                "keys": [
+                  "user_id",
+                  "name",
+                  "username",
+                  "photo_url",
+                  "bio",
+                  "emoji"
+                ]
+              }
+            },
+            "segments_authors_count": "number",
+            "share_url": "string",
+            "last_segment_id": "string",
+            "has_new_segments": "boolean",
+            "is_subscribed": "boolean",
+            "permissions": {
+              "type": "object",
+              "keys": [
+                "can_reply",
+                "can_change_title",
+                "cant_reply_reason",
+                "chat_post_block",
+                "can_quote",
+                "can_delete",
+                "can_invite",
+                "can_share",
+                "can_allow_members_to_speak",
+                "can_add_members",
+                "can_remove_members",
+                "can_leave",
+                "can_view_outside_reactions"
+              ]
+            },
+            "target_type": "string",
+            "pending_participants": {
+              "type": "array",
+              "count": 0,
+              "item": "empty"
+            },
+            "short_title": "string",
+            "social_club_id": "number",
+            "social_club_name": "string",
+            "social_club_photo_url": "string",
+            "is_permanent_social_club_conversation": "boolean",
+            "privacy_settings": {
+              "type": "object",
+              "keys": [
+                "type",
+                "display_text",
+                "tooltip_text"
+              ]
+            },
+            "allow_members_to_speak": "null",
+            "logging_context": {
+              "type": "object",
+              "keys": [
+                "entity_uuid",
+                "rank",
+                "batch_id",
+                "type",
+                "entity",
+                "social_club_id",
+                "last_segment_id",
+                "has_new_segments",
+                "has_listened"
+              ]
+            },
+            "preview_segment_text": "string",
+            "preview_segment_type": "string",
+            "is_archived": "boolean"
+          }
+        },
+        "next_cursor": "null"
+      }
+    },
+    {
+      "operationId": "get_edge_stories",
+      "ok": true,
+      "status": 200,
+      "errorCode": null,
+      "observedResponseShape": {
+        "success": "boolean",
+        "activities": {
+          "type": "array",
+          "count": 13,
+          "item": {
+            "activity_id": "string",
+            "avatar": {
+              "type": "object",
+              "keys": [
+                "thumbnails",
+                "action"
+              ]
+            },
+            "title": "string",
+            "details": {
+              "type": "array",
+              "count": 1,
+              "item": {
+                "type": "object",
+                "keys": [
+                  "avatar",
+                  "title",
+                  "action"
+                ]
+              }
+            },
+            "timestamp": "string",
+            "is_unread": "boolean",
+            "logging_context": {
+              "type": "object",
+              "keys": [
+                "batch_id",
+                "entity_id",
+                "rank",
+                "entity",
+                "type",
+                "feed_title"
+              ]
+            }
+          }
+        },
+        "next_cursor": "string"
+      }
+    },
+    {
+      "operationId": "get_create_channel_targets",
+      "ok": true,
+      "status": 200,
+      "errorCode": null,
+      "observedResponseShape": {
+        "events": {
+          "type": "array",
+          "count": 0,
+          "item": "empty"
+        },
+        "clubs": {
+          "type": "array",
+          "count": 0,
+          "item": "empty"
+        },
+        "targets": {
+          "type": "array",
+          "count": 0,
+          "item": "empty"
+        },
+        "language": "string",
+        "language_native_name": "string",
+        "channel_chat_default_on": "boolean",
+        "web_listening_default_on": "boolean",
+        "channel_capabilities": {
+          "public": {
+            "type": "object",
+            "keys": [
+              "is_handraise_available",
+              "is_topics_available",
+              "is_pinned_links_available",
+              "is_automatic_speaker_approval_available",
+              "is_replay_available",
+              "is_previewing_enabled",
+              "chat_permission_default",
+              "chat_permission_options",
+              "handraise_queue_default",
+              "handraise_queue_options"
+            ]
+          },
+          "social": {
+            "type": "object",
+            "keys": [
+              "is_handraise_available",
+              "is_topics_available",
+              "is_pinned_links_available",
+              "is_automatic_speaker_approval_available",
+              "is_replay_available",
+              "is_previewing_enabled",
+              "chat_permission_default",
+              "chat_permission_options",
+              "handraise_queue_default",
+              "handraise_queue_options"
+            ]
+          },
+          "friend_of_friend": {
+            "type": "object",
+            "keys": [
+              "is_handraise_available",
+              "is_topics_available",
+              "is_pinned_links_available",
+              "is_automatic_speaker_approval_available",
+              "is_replay_available",
+              "is_previewing_enabled",
+              "chat_permission_default",
+              "chat_permission_options",
+              "handraise_queue_default",
+              "handraise_queue_options"
+            ]
+          },
+          "friend": {
+            "type": "object",
+            "keys": [
+              "is_handraise_available",
+              "is_topics_available",
+              "is_pinned_links_available",
+              "is_automatic_speaker_approval_available",
+              "is_replay_available",
+              "is_previewing_enabled",
+              "chat_permission_default",
+              "chat_permission_options",
+              "handraise_queue_default",
+              "handraise_queue_options"
+            ]
+          },
+          "closed": {
+            "type": "object",
+            "keys": [
+              "is_handraise_available",
+              "is_topics_available",
+              "is_pinned_links_available",
+              "is_automatic_speaker_approval_available",
+              "is_replay_available",
+              "is_previewing_enabled",
+              "chat_permission_default",
+              "chat_permission_options",
+              "handraise_queue_default",
+              "handraise_queue_options"
+            ]
+          },
+          "club": {
+            "type": "object",
+            "keys": [
+              "is_handraise_available",
+              "is_topics_available",
+              "is_pinned_links_available",
+              "is_automatic_speaker_approval_available",
+              "is_replay_available",
+              "is_previewing_enabled",
+              "chat_permission_default",
+              "chat_permission_options",
+              "handraise_queue_default",
+              "handraise_queue_options"
+            ]
+          }
+        },
+        "conversation_prompts": {
+          "type": "array",
+          "count": 0,
+          "item": "empty"
+        },
+        "display_games": "boolean",
+        "success": "boolean"
+      }
+    },
+    {
+      "operationId": "get_fof_match",
+      "ok": false,
+      "status": 404,
+      "errorCode": "UPSTREAM_NON_JSON",
+      "observedResponseShape": "null"
+    },
+    {
+      "operationId": "get_profile",
+      "ok": true,
+      "status": 200,
+      "errorCode": null,
+      "observedResponseShape": {
+        "user_profile": {
+          "user_id": "number",
+          "name": "string",
+          "displayname": "null",
+          "photo_url": "string",
+          "username": "string",
+          "bio": "null",
+          "twitter": "null",
+          "instagram": "null",
+          "num_followers": "number",
+          "num_following": "number",
+          "num_cofollows": "number",
+          "time_created": "string",
+          "follows_me": "boolean",
+          "is_blocked_by_network": "boolean",
+          "mutual_follows_count": "number",
+          "mutual_follows": {
+            "type": "array",
+            "count": 0,
+            "item": "empty"
+          },
+          "mutual_cofollows_count": "number",
+          "mutual_cofollows": {
+            "type": "array",
+            "count": 0,
+            "item": "empty"
+          },
+          "upcoming_events": {
+            "type": "array",
+            "count": 0,
+            "item": "empty"
+          },
+          "notification_type": "null",
+          "invited_by_user_profile": "null",
+          "invited_by_club": "null",
+          "clubs_details_title": "string",
+          "clubs": {
+            "type": "array",
+            "count": 0,
+            "item": "empty"
+          },
+          "url": "string",
+          "can_receive_direct_payment": "boolean",
+          "direct_payment_fee_rate": "number",
+          "direct_payment_fee_fixed": "number",
+          "bio_links": {
+            "type": "array",
+            "count": 0,
+            "item": "empty"
+          },
+          "has_protected_profile": "boolean",
+          "conversation_request_mode": "string",
+          "club_details_on_profile": "boolean",
+          "is_guest_user": "boolean",
+          "is_public_figure": "null",
+          "num_recent_viewers": "number",
+          "recent_photo_urls": {
+            "type": "array",
+            "count": 2,
+            "item": "string"
+          },
+          "legacy_links": {
+            "type": "array",
+            "count": 0,
+            "item": "empty"
+          },
+          "max_links": "number",
+          "social_clubs": {
+            "type": "array",
+            "count": 8,
+            "item": {
+              "type": "object",
+              "keys": [
+                "social_club_id",
+                "name",
+                "description",
+                "slug",
+                "photo_url",
+                "num_members",
+                "is_automatic_invites_enabled",
+                "is_membership_open",
+                "is_public_content",
+                "creator_profile_id",
+                "waitlist_enabled",
+                "permanent_conversation_id",
+                "viewer_is_waitlisted",
+                "url",
+                "share_url",
+                "is_membership_hidden"
+              ]
+            }
+          },
+          "social_clubs_count": "number",
+          "has_verified_email": "boolean",
+          "can_edit_username": "boolean",
+          "can_edit_name": "boolean",
+          "can_edit_displayname": "boolean",
+          "gold_earnings": {
+            "type": "object",
+            "keys": [
+              "gold_value",
+              "cta"
+            ]
+          },
+          "topics": {
+            "type": "array",
+            "count": 0,
+            "item": "empty"
+          }
+        },
+        "chatting_with": {
+          "conversations": {
+            "type": "array",
+            "count": 2,
+            "item": {
+              "type": "object",
+              "keys": [
+                "conversation_id",
+                "participants"
+              ]
+            }
+          }
+        },
+        "finish_profile_setup_upsell": {
+          "banner": {
+            "type": "object",
+            "keys": [
+              "title",
+              "message"
+            ]
+          },
+          "actions": {
+            "type": "array",
+            "count": 5,
+            "item": {
+              "type": "object",
+              "keys": [
+                "id",
+                "completed",
+                "title",
+                "message",
+                "url"
+              ]
+            }
+          }
+        },
+        "success": "boolean"
+      }
+    },
+    {
+      "operationId": "house",
+      "ok": true,
+      "status": 200,
+      "errorCode": null,
+      "observedResponseShape": {
+        "success": "boolean",
+        "error_message": "null",
+        "social_club": {
+          "social_club_id": "number",
+          "name": "string",
+          "description": "string",
+          "slug": "string",
+          "photo_url": "string",
+          "num_members": "number",
+          "is_automatic_invites_enabled": "boolean",
+          "is_membership_open": "boolean",
+          "is_public_content": "boolean",
+          "creator_profile_id": "number",
+          "waitlist_enabled": "boolean",
+          "location": "string",
+          "permanent_conversation_id": "string",
+          "num_live_channels": "number",
+          "recent_members": {
+            "type": "array",
+            "count": 0,
+            "item": "empty"
+          },
+          "founder_name": "string",
+          "viewer_is_waitlisted": "boolean",
+          "url": "string",
+          "share_url": "string",
+          "is_membership_hidden": "boolean",
+          "are_highlights_allowed": "boolean"
+        },
+        "num_invites": "number",
+        "secret_link_spots_remaining": "string",
+        "permissions": {
+          "is_club_admin": "boolean",
+          "is_club_leader": "boolean",
+          "is_club_member": "boolean",
+          "can_send_chat": "boolean",
+          "can_remove_club_member": "boolean",
+          "can_delete_club": "boolean",
+          "can_delete_message": "boolean",
+          "can_generate_invite_secret_link": "string",
+          "can_edit_recurring_rooms": "boolean",
+          "can_view_waitlist": "boolean",
+          "can_join_waitlist": "boolean",
+          "can_answer_waitlist_question": "boolean",
+          "can_rejoin": "boolean",
+          "show_add_waitlist_question_banner": "boolean",
+          "can_create_rooms": "boolean",
+          "can_create_edit_events": "boolean",
+          "can_view_member_list": "boolean",
+          "can_add_members": "boolean"
+        },
+        "capabilities": {
+          "invite_toggle_available": "boolean",
+          "waitlist_available": "boolean",
+          "can_dm_admins": "boolean",
+          "scheduled_rooms_available": "boolean",
+          "is_large_house_mode_enabled": "boolean",
+          "can_change_chat_settings": "boolean"
+        },
+        "message_timeout_hours": "number",
+        "items": {
+          "type": "array",
+          "count": 1,
+          "item": {
+            "channel": {
+              "type": "object",
+              "keys": [
+                "creator_user_profile_id",
+                "channel_id",
+                "channel",
+                "topic",
+                "visited",
+                "privacy_settings",
+                "is_private",
+                "url",
+                "num_speakers",
+                "num_all",
+                "is_replay_enabled",
+                "users",
+                "social_club",
+                "logging_context",
+                "is_social_mode",
+                "is_active_trending_topic_channel"
+              ]
+            }
+          }
+        },
+        "notifications_is_muted": "boolean",
+        "notifications_source_preference": "number",
+        "conversation_notifications_source_preference": "number",
+        "enable_message_notifications": "boolean",
+        "enable_room_and_wave_notifications": "boolean",
+        "enable_update_notifications": "boolean",
+        "enable_personalized_notifications": "boolean",
+        "notifications_mute_subtitle": "null",
+        "last_read_timestamp": "string",
+        "number_of_unread_messages": "string",
+        "guide_progress": "null",
+        "unread_messages_prompt": "null",
+        "banner": {
+          "title": "string",
+          "name": "string",
+          "icon": "number",
+          "summary": "string",
+          "action": {
+            "type": "object",
+            "keys": [
+              "title",
+              "target_url"
+            ]
+          }
+        },
+        "online_timeout_minutes": "number",
+        "has_finished_onboarding_flow": "boolean",
+        "events": {
+          "type": "array",
+          "count": 2,
+          "item": {
+            "title": "string",
+            "description": "string",
+            "room_info": {
+              "type": "object",
+              "keys": [
+                "recurrence_type",
+                "next_occurrence_utc"
+              ]
+            },
+            "subtitle": "string",
+            "user_rsvp_status": "string",
+            "event_id": "string",
+            "url": "string",
+            "is_member_only": "boolean",
+            "is_replay_enabled": "boolean",
+            "social_club_id": "number",
+            "creator_user_profile_id": "number",
+            "can_edit": "boolean",
+            "can_start": "boolean",
+            "can_delete": "boolean",
+            "can_share": "boolean",
+            "show_rsvp_status": "boolean",
+            "is_rsvped": "boolean",
+            "detail_subtitle": "string",
+            "detail_users": {
+              "type": "array",
+              "count": 2,
+              "item": {
+                "type": "object",
+                "keys": [
+                  "id",
+                  "full_name",
+                  "photo_url",
+                  "rsvp_status"
+                ]
+              }
+            },
+            "is_cohost": "boolean",
+            "can_invite": "boolean",
+            "users": {
+              "type": "array",
+              "count": 2,
+              "item": {
+                "type": "object",
+                "keys": [
+                  "user_id",
+                  "name",
+                  "username",
+                  "photo_url",
+                  "bio",
+                  "last_active_minutes",
+                  "is_admin",
+                  "is_leader",
+                  "is_pending_member",
+                  "is_cofollower",
+                  "rsvp_status",
+                  "is_founder",
+                  "paid_tier",
+                  "is_event_creator",
+                  "is_event_cohost"
+                ]
+              }
+            },
+            "inviter": "null",
+            "cohosts": {
+              "type": "array",
+              "count": 1,
+              "item": {
+                "type": "object",
+                "keys": [
+                  "user_id",
+                  "name",
+                  "username",
+                  "photo_url",
+                  "bio",
+                  "last_active_minutes",
+                  "is_admin",
+                  "is_leader",
+                  "is_pending_member",
+                  "is_founder",
+                  "paid_tier",
+                  "is_event_creator",
+                  "is_event_cohost"
+                ]
+              }
+            }
+          }
+        },
+        "live_events": {
+          "type": "array",
+          "count": 1,
+          "item": {
+            "title": "string",
+            "description": "string",
+            "room_info": {
+              "type": "object",
+              "keys": [
+                "recurrence_type",
+                "next_occurrence_utc"
+              ]
+            },
+            "event_id": "string",
+            "channel": {
+              "type": "object",
+              "keys": [
+                "creator_user_profile_id",
+                "channel_id",
+                "channel",
+                "topic",
+                "visited",
+                "privacy_settings",
+                "is_private",
+                "url",
+                "num_speakers",
+                "num_all",
+                "is_replay_enabled",
+                "users",
+                "social_club",
+                "logging_context",
+                "is_social_mode",
+                "is_active_trending_topic_channel"
+              ]
+            }
+          }
+        },
+        "event_room_wait_time_seconds": "number",
+        "prompt_event_id": "null",
+        "conversation_preview": {
+          "type": "array",
+          "count": 1,
+          "item": {
+            "creator_user_profile": {
+              "type": "object",
+              "keys": [
+                "user_id",
+                "name",
+                "username",
+                "photo_url"
+              ]
+            },
+            "preview_captions": {
+              "type": "array",
+              "count": 2,
+              "item": "string"
+            }
+          }
+        },
+        "num_pending_user_invites": "number",
+        "num_pending_contact_invites": "number",
+        "max_topics": "number"
+      }
+    },
+    {
+      "operationId": "house_messages",
+      "ok": true,
+      "status": 200,
+      "errorCode": null,
+      "observedResponseShape": {
+        "success": "boolean"
+      }
+    },
+    {
+      "operationId": "get_group_suggested_invites",
+      "ok": true,
+      "status": 200,
+      "errorCode": null,
+      "observedResponseShape": {
+        "success": "boolean",
+        "error_message": "null",
+        "suggestions": {
+          "type": "array",
+          "count": 2,
+          "item": {
+            "user": {
+              "type": "object",
+              "keys": [
+                "user_id",
+                "name",
+                "username",
+                "photo_url",
+                "bio"
+              ]
+            },
+            "suggestion_type": "string",
+            "is_enrolled": "boolean",
+            "is_requested": "boolean",
+            "can_add_to_conversation": "boolean",
+            "enrollment_url": "null",
+            "subtitle": "null"
+          }
+        },
+        "next_cursor": "null"
+      }
+    },
+    {
+      "operationId": "get_async_conversation",
+      "ok": true,
+      "status": 200,
+      "errorCode": null,
+      "observedResponseShape": {
+        "conversation_id": "string",
+        "title": "string",
+        "summary": "string",
+        "time_created": "string",
+        "time_content_updated": "string",
+        "creator_user_profile": {
+          "user_id": "number",
+          "name": "string",
+          "username": "string",
+          "photo_url": "string",
+          "bio": "string",
+          "emoji": "string"
+        },
+        "social_club": {
+          "social_club_id": "number",
+          "name": "string",
+          "is_membership_open": "boolean",
+          "photo_url": "string",
+          "share_url": "string"
+        },
+        "segments_authors": {
+          "type": "array",
+          "count": 1,
+          "item": {
+            "user_id": "number",
+            "name": "string",
+            "username": "string",
+            "photo_url": "string",
+            "bio": "string",
+            "emoji": "string"
+          }
+        },
+        "segments_authors_count": "number",
+        "share_url": "string",
+        "last_segment_id": "string",
+        "has_new_segments": "boolean",
+        "is_subscribed": "boolean",
+        "permissions": {
+          "can_reply": "boolean",
+          "can_change_title": "boolean",
+          "cant_reply_reason": "string",
+          "chat_post_block": "null",
+          "can_quote": "boolean",
+          "can_delete": "boolean",
+          "can_invite": "boolean",
+          "can_share": "boolean",
+          "can_allow_members_to_speak": "boolean",
+          "can_add_members": "boolean",
+          "can_remove_members": "boolean",
+          "can_leave": "boolean",
+          "can_view_outside_reactions": "boolean"
+        },
+        "target_type": "string",
+        "pending_participants": {
+          "type": "array",
+          "count": 0,
+          "item": "empty"
+        },
+        "short_title": "string",
+        "social_club_id": "number",
+        "social_club_name": "string",
+        "social_club_photo_url": "string",
+        "is_permanent_social_club_conversation": "boolean",
+        "privacy_settings": {
+          "type": "string",
+          "display_text": "string",
+          "tooltip_text": "string"
+        },
+        "allow_members_to_speak": "boolean",
+        "is_speaker_actions_enabled": "boolean",
+        "preview_segment_text": "string",
+        "preview_segment_type": "string",
+        "conversation_notifications_source_preference": "number",
+        "is_archived": "boolean",
+        "success": "boolean",
+        "segments": {
+          "type": "array",
+          "count": 3,
+          "item": {
+            "segment_id": "string",
+            "creator_user_profile": {
+              "type": "object",
+              "keys": [
+                "user_id",
+                "name",
+                "username",
+                "photo_url",
+                "bio",
+                "emoji"
+              ]
+            },
+            "time_created": "string",
+            "has_listened": "boolean",
+            "segment_audio_url": "string",
+            "share_url": "string",
+            "duration": "number",
+            "permissions": {
+              "type": "object",
+              "keys": [
+                "can_update_attachment",
+                "can_delete"
+              ]
+            },
+            "reactions": {
+              "type": "array",
+              "count": 0,
+              "item": "empty"
+            },
+            "attached_url": "null",
+            "transcription": {
+              "type": "array",
+              "count": 1,
+              "item": {
+                "type": "object",
+                "keys": [
+                  "text",
+                  "start_ms",
+                  "end_ms"
+                ]
+              }
+            },
+            "photo_url": "null",
+            "full_size_photo_url": "null",
+            "shared_without_voice": "boolean",
+            "audio_status": "string",
+            "caption_status": "string",
+            "user_text": "string",
+            "client_reference_id": "string"
+          }
+        },
+        "listeners": {
+          "type": "array",
+          "count": 0,
+          "item": "empty"
+        },
+        "listeners_count": "number",
+        "emoji_reaction_options": {
+          "type": "array",
+          "count": 24,
+          "item": "string"
+        },
+        "pubnub_settings": {
+          "pubnub_token": "string",
+          "pubnub_origin": "string",
+          "utc_token_expiration_datetime": "string",
+          "is_live_replies_enabled": "boolean"
+        },
+        "previous_cursor": "null",
+        "next_cursor": "null",
+        "is_first_visit": "boolean"
+      }
+    },
+    {
+      "operationId": "get_channel_messages",
+      "ok": false,
+      "status": 400,
+      "errorCode": "UPSTREAM_HTTP_ERROR",
+      "observedResponseShape": {
+        "success": "boolean",
+        "error_message": "string"
+      }
+    },
+    {
+      "operationId": "house_message_thread",
+      "skipped": true,
+      "reason": "No genuine message_id_str recovered from community messages"
+    },
+    {
+      "operationId": "get_invite_conversation",
+      "skipped": true,
+      "reason": "No user-provided legitimate invite code; not guessed"
+    }
+  ],
+  "limitations": [
+    "Shapes describe a single account/sample, not universal required fields or stable response schemas.",
+    "house_messages returned only success; message retrieval was not demonstrated.",
+    "get_fof_match returned HTTP 404 with non-JSON content; route availability remains unproven.",
+    "get_channel_messages returned HTTP 400 for a feed-derived channel; no join or membership mutation was attempted.",
+    "No genuine thread message identifier or user-provided invite code was available.",
+    "No raw account values, message contents, IDs, phone numbers, cookies, tokens, or cursor values are stored in this report."
+  ]
+}
