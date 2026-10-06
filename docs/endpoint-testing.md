@@ -17,14 +17,17 @@ The [OpenAPI inventory](../openapi.json) contains 67 HTTP operations: 15 exposed
 
 Windows native DPAPI behavior has been verified. macOS/Linux backends are implemented, but real vault/login/locked-vault/restart checks remain pending in GitHub issues #1 and #2. Synthetic or mocked vault tests cannot close those gaps. Follow the README's native opt-in instructions on the corresponding host.
 
-### Observed integrated verification after the direct media cutover
+### Observed integrated verification after the strict TypeScript migration
 
+- TypeScript 7.0.2: `npm run build` and `npm run typecheck` passed with strict authored-source checking. A separate strict package consumer compiled against the emitted `.d.ts` entrypoints; CLIs, MCP, browser modules and worklets executed from `dist/`.
 - `npm test`: 179 total, 176 passed, zero failed, three platform-specific skips.
 - `npm run validate`: all 67 operations; 15 default reads and 21 opt-in writes.
 - Actual stdio MCP: 15 default HTTP tools or 36 with optional writes, zero audio tools, three resources, readable workflow guide. Corrupt unrelated audio policy did not block startup; obsolete audio calls were rejected without echoing argument values.
 - Actual direct factory: `clubhouse-ai/audio` loaded the existing API contract without MCP bootstrap; status and close worked, and an unapproved room was denied before any HTTP or recognition request. `clubhouse-ai/api` remained importable.
-- Actual direct audio/transcript pipe: Uint8Array generated speech through real SDK BufferSource and receive AudioWorklet delivered 37 binary PCM events (125696 bytes, 3928 ms) and Local Whisper returned “The agent can hear audio and return a transcript.” Stream-relative segment bounds, numeric source inventory, receiving during publication stop, local shutdown and lease release passed. Identity, membership and RTC transport were fixtures; zero Clubhouse requests and no microphone capture.
-- Existing operator CLI/setup evidence remains valid: isolated-home grants/revocation opened no microphone or remote request; private faster-whisper 1.2.1/base setup and sanitized invalid-argument diagnostics were previously exercised.
+- Actual compiled direct audio/transcript pipe: Uint8Array generated speech through real SDK BufferSource and receive AudioWorklet delivered 36 binary PCM events (117770 bytes, 3680.3125 ms) and local Whisper returned “The agent can hear audio and return a transcript.” Stream-relative segment bounds, numeric source inventory, receiving during publication stop, local shutdown and lease release passed. Identity, membership and RTC transport were fixtures; zero Clubhouse requests and no microphone capture.
+- Actual compiled operator CLI: isolated-home receive/agent-audio authorization and revocation passed without a microphone grant or remote request. Auth/setup CLI errors withheld private argument values; invalid setup attempted no configuration write or download. The existing private faster-whisper 1.2.1/base installation was reused.
+- Compiled production capability bridge loaded nested browser modules, the shared JSON guard and receive worklet with fixture RTC and zero external requests. Separate real-SDK publication accepted a 24 kHz PCM16 WAV, decoded at 44100 Hz, and yielded mono 16 kHz receive frames; this does not implement raw 24 kHz streaming.
+- Compiled Swagger UI loaded 67 operations, filtered tags and rendered the required search body/example. Execution controls were absent; POST returned 405 and the session-file route returned 404. The default port was occupied, so this check used an ephemeral loopback port.
 - Previous protected reads, Windows credential protection and local headed bridge boot are separate evidence. They do not establish live writes or private RTC effects.
 
 These are observed runs, not guarantees on another account or platform.

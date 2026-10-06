@@ -1,12 +1,14 @@
 # Local startup
 
-This unofficial local Clubhouse service exposes HTTP control through MCP and binary room audio/local transcripts through a separate direct JavaScript module. MCP never handles audio. No built-in TTS or physical microphone by default. Use Node.js **22 or newer**, npm, a desktop browser environment and your own account; run commands from the repository root.
+This unofficial local Clubhouse service is authored in strict TypeScript and exposes HTTP control through MCP and binary room audio/local transcripts through a separate direct module. MCP never handles audio. No built-in TTS or physical microphone by default. Use Node.js **22 or newer**, npm, a desktop browser environment and your own account; run commands from the repository root.
 
 ## Install and check locally
 
 ```sh
 node --version
-npm install
+npm ci
+npm run build
+npm run typecheck
 npx playwright install chromium
 npm run validate
 npm test
@@ -45,14 +47,14 @@ The default session location is `.local/session.json` under this repository. `CL
 
 ## Connect a read-only stdio MCP host
 
-Configure your MCP host with an absolute path to this checkout's `src/server.mjs`. For example on Windows:
+Build first, then configure your MCP host with an absolute path to this checkout's compiled `dist/src/server.js`. Source is strict TypeScript; do not point Node at the `.ts` file or an obsolete `.mjs` path. For example on Windows:
 
 ```json
 {
   "mcpServers": {
     "clubhouse": {
       "command": "node",
-      "args": ["C:/Users/trave/Documents/Projects/clubhouse-ai/src/server.mjs"],
+      "args": ["C:/Users/trave/Documents/Projects/clubhouse-ai/dist/src/server.js"],
       "env": { "CLUBHOUSE_ENABLE_WRITES": "0" }
     }
   }
@@ -86,7 +88,7 @@ npm run audio:authorize -- --channel ROOM_ID --private-room-confirmed --receive 
 
 Each approval replaces the room's prior grant; combine only intended capabilities. Durations are 1–60 minutes, default 15. File approval returns opaque `fileId` for direct `publishFile`, never a path. Files are SHA256-pinned, at most 8 MiB, with recognized headers and browser decoding. No physical microphone opens by default.
 
-Use the [direct module JavaScript example](audio.md), not MCP audio tools or WAV polling. There is no restart/discovery requirement after approval; grants are checked per operation.
+Use the [direct module TypeScript example](audio.md), not MCP audio tools or WAV polling. Build after source changes; there is no restart/discovery requirement after approval, and grants are checked per operation.
 
 1. Import `createAudioService` from `clubhouse-ai/audio` and supply the existing HTTP contract options. Direct `status()` reports sanitized availability; `connect({channel})` obtains fresh successful `me` through the existing client, then guarded private join/presence/leave. It starts as audience; DM-only exact-room privacy, credentials and self membership are required.
 2. Consume `receive({transcribe:true,chunkDurationMs:5000})` as a single-consumer async iterable. Independent binary PCM16/16000 Hz/mono audio, transcript, sanitized error and busy transcription-gap events use stream-relative timestamps, without fabricated speakers. Producer drains every 100 ms without waiting for ASR; chunks max5sec. Busy ASR is explicitly skipped; do not claim uninterrupted transcription.

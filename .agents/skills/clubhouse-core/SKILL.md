@@ -76,7 +76,9 @@ Resume a blocked dependent step only when its prerequisite actually changes. Do 
 From the repository root, with the operator's approval for installation:
 
 ```sh
-npm install
+npm ci
+npm run build
+npm run typecheck
 npx playwright install chromium
 npm run validate
 npm test
@@ -86,7 +88,7 @@ npm run status
 
 Require Node >=22. Login uses a real headed browser; enter phone/SMS/CAPTCHA only there. Never auto-resend or expose credentials. Optional `CLUBHOUSE_SESSION_FILE` must be absolute and consistent for all commands and the MCP host. Default is the project's `.local/session.json`, protected by the OS store. Windows DPAPI has real verification; macOS/Linux native-vault verification is pending GitHub issues 1/2. Never use plaintext fallback.
 
-Configure a stdio MCP host with `node` and an absolute path to `src/server.mjs`; no credentials in config. Set `CLUBHOUSE_ENABLE_WRITES` to `0` for explicitly read-only startup. `npm start` runs the same stdio service; `npm run docs` serves local documentation at http://127.0.0.1:8787. See startup for a complete configuration and Linux browser prerequisites.
+Source is strict TypeScript 7.0.2, including runtime, browser/worklet modules and tests. Configure a stdio MCP host with `node` and an absolute path to compiled `dist/src/server.js` after building; no credentials in config. Set `CLUBHOUSE_ENABLE_WRITES` to `0` for explicitly read-only startup. `npm start` runs that compiled stdio service; `npm run docs` serves local documentation at http://127.0.0.1:8787. Python is retained only for native faster-whisper worker/model bootstrap; TypeScript controls the boundary. See startup for a complete configuration and Linux browser prerequisites.
 
 ## Discovery and HTTP participation
 
@@ -126,7 +128,7 @@ Optional `--microphone` and/or `--file ABSOLUTE_AUDIO_FILE` are explicit operato
 
 ### 3. Direct module status/connect
 
-Import `createAudioService` from `clubhouse-ai/audio`; see [JavaScript example](../../../docs/audio.md). HTTP/MCP is the existing control plane, never audio tools. MCP remains 15 reads/21 optional writes regardless of grants. No restart/discovery requirement: current grants checked per operation.
+Import `createAudioService` from `clubhouse-ai/audio` after `npm run build`; its export includes TypeScript declarations. See [TypeScript example](../../../docs/audio.md). HTTP/MCP is the existing control plane, never audio tools. MCP remains 15 reads/21 optional writes regardless of grants. No restart/discovery requirement: current grants checked per operation.
 
 `status()` then `connect({channel})`: connect obtains fresh successful me through the existing API client and performs guarded join/presence/leave without duplicate endpoints. Join must match exact DM-only private channel, supply RTC/PubNub credentials and include self; broader/missing/unknown visibility fails closed. is_private alone appears on open-access house rooms. Start as audience; invalid join starts no media and attempts one leave.
 

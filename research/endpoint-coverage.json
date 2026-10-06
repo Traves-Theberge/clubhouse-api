@@ -10,7 +10,7 @@
     "excluded": 31,
     "newPermanentTests": 14,
     "newDeterministicFamilies": 14,
-    "verificationStatus": "Parent integrated npm test: 179 total, 176 passed, 0 failed, 3 platform-specific skips. npm run validate passed all 67 operations. Direct binary media/continuous PCM/Whisper loopback passed without MCP using fixture identity, membership and RTC transport, not live endpoint effects.",
+    "verificationStatus": "Strict TypeScript 7.0.2 build/typecheck and public declaration consumer passed. Compiled npm test: 179 total, 176 passed, 0 failed, 3 platform-specific skips. npm run validate passed all 67 operations. Compiled direct binary media/continuous PCM/Whisper loopback passed without MCP using fixture identity, membership and RTC transport, not live endpoint effects.",
     "previousAuthenticatedReadOnlyAttempts": {
       "attempted": 13,
       "httpSuccess": 11,
@@ -20,8 +20,24 @@
     "successfulHttpSamplesAreNotFunctionalCoverage": true
   },
   "parentVerification": {
-    "commands": ["npm test", "npm run validate"],
+    "commands": ["npm run build", "npm run typecheck", "npm test", "npm run validate"],
     "tests": { "total": 179, "passed": 176, "failed": 0, "skipped": 3 },
+    "typescriptMigration": {
+      "compilerVersion": "7.0.2",
+      "strictAuthoredSources": true,
+      "buildPassed": true,
+      "typecheckPassed": true,
+      "publicDeclarationConsumerPassed": true,
+      "runtimeEntrypoints": "Compiled ESM JavaScript in dist; authored implementations, scripts and tests are TypeScript.",
+      "pythonBoundary": "Native faster-whisper worker and model bootstrap only; TypeScript owns orchestration and protocol.",
+      "productionCapabilityModulesAndWorkletVerified": true,
+      "compiledOperatorAuthorizationRevocationVerified": true,
+      "compiledAuthAndSetupDiagnosticsVerified": true,
+      "newClubhouseRequests": 0,
+      "microphoneOpened": false
+    },
+    "compiledDocumentationSurface": { "operationsLoaded": 67, "tagFilterVerified": true, "requiredSearchBodyExampleRendered": true, "executionControlsAbsent": true, "postStatus": 405, "sessionRouteStatus": 404, "browserRuntimeErrors": 0, "ephemeralLoopbackPort": true },
+    "encoded24kWave": { "inputSampleRate": 24000, "encoding": "pcm16", "publicationPassed": true, "decodedBufferSampleRate": 44100, "decodedDurationMs": 499.97732426303855, "receiveSampleRate": 16000, "receiveChannels": 1, "raw24kStreamingImplemented": false, "rtcTransport": "fixture", "externalRequests": 0, "microphoneOpened": false },
     "stdio": {
       "defaultHttpTools": 15,
       "optInWriteTools": 21,
@@ -54,11 +70,11 @@
       "directPackageEntryPoint": true,
       "mcpRequired": false,
       "directBinaryPublication": true,
-      "continuousBinaryAudioEvents": 37,
+      "continuousBinaryAudioEvents": 36,
       "realSdkBufferSource": true,
       "realReceiveAudioWorklet": true,
-      "capturedPcmBytes": 125696,
-      "capturedDurationMs": 3928,
+      "capturedPcmBytes": 117770,
+      "capturedDurationMs": 3680.3125,
       "recognizedSyntheticSpeech": "The agent can hear audio and return a transcript.",
       "streamRelativeSegmentBoundsVerified": true,
       "numericRemoteSourceInventoryVerified": true,
@@ -102,7 +118,7 @@
       "unverified": ["Self-only/empty participant behavior", "Private disposable resource cleanup semantics", "Authenticated creation and independent visibility"]
     },
     "startupFailure": { "code": "SESSION_PATH_INVALID", "phase": "startup", "protocolStdoutClean": true, "privateConfigurationValueWithheld": true, "recoveryProvided": true },
-    "documentation": { "documentsChecked": 9, "localLinksChecked": 80, "jsonExamplesParsed": 8, "skillFrontmatterValid": true },
+    "documentation": { "documentsChecked": 9, "localLinksChecked": 83, "jsonExamplesParsed": 8, "skillFrontmatterValid": true },
     "subsequentLiveReadVerification": { "requests": 14, "mcpRequests": 13, "uniqueOperations": 10, "allSuccessful": true, "profileLookupConsistency": true, "feedCursorAdvanced": true, "newRoomsOnSecondPage": 12, "conversationIdsReturned": 245, "conversationAndCommunityIdentityMatched": true, "ownProfileFoundInSearch": true, "edgeActivityIdsReturned": 5, "suggestedUserIdsReturned": 2, "writes": 0 },
     "roomVisibilityFinding": { "source": "Fresh authenticated get_feed and get_create_channel_targets", "observed": "is_private true on house rooms whose privacy_settings says access is open to everyone", "publicHouseFixtureAcceptedBefore": true, "publicHouseFixtureAcceptedAfter": false, "rtcStartsAfterRejection": 0, "cleanupAttemptsAfterRejection": 1, "localGate": "Exact room, privacy_settings.type dm, is_private true and no public assertion; missing/broader/unknown types rejected", "unverified": "DM creation acceptance/visibility, solo participant and notification semantics, end/delete/status cleanup, and independent remote peer audio" },
     "remainingLivePrerequisites": ["Confirmed-private disposable RTC room identifier", "Consenting receiving peer", "Approved conversation recipient or verified self-only flow", "macOS/Linux native vault hosts"]
@@ -110,7 +126,7 @@
   "testFamilies": [
     {
       "id": "exclusive-selectors",
-      "file": "test/contract.test.mjs",
+      "file": "test/contract.test.ts",
       "operations": [
         "get_profile",
         "house"
@@ -119,7 +135,7 @@
     },
     {
       "id": "community-selectors",
-      "file": "test/contract.test.mjs",
+      "file": "test/contract.test.ts",
       "operations": [
         "house_messages"
       ],
@@ -127,7 +143,7 @@
     },
     {
       "id": "paired-hand-flags",
-      "file": "test/contract.test.mjs",
+      "file": "test/contract.test.ts",
       "operations": [
         "raise_hand"
       ],
@@ -135,7 +151,7 @@
     },
     {
       "id": "closed-inputs",
-      "file": "test/contract.test.mjs",
+      "file": "test/contract.test.ts",
       "operations": [
         "me",
         "get_profile",
@@ -145,7 +161,7 @@
     },
     {
       "id": "credential-schema",
-      "file": "test/contract.test.mjs",
+      "file": "test/contract.test.ts",
       "operations": [
         "create_conversation"
       ],
@@ -153,7 +169,7 @@
     },
     {
       "id": "identifier-representation",
-      "file": "test/contract.test.mjs",
+      "file": "test/contract.test.ts",
       "operations": [
         "get_profile",
         "create_conversation"
@@ -162,7 +178,7 @@
     },
     {
       "id": "opaque-resource-ids",
-      "file": "test/contract.test.mjs",
+      "file": "test/contract.test.ts",
       "operations": [
         "house_message_thread"
       ],
@@ -170,7 +186,7 @@
     },
     {
       "id": "explicit-privacy",
-      "file": "test/contract.test.mjs",
+      "file": "test/contract.test.ts",
       "operations": [
         "create_conversation",
         "create_channel"
@@ -179,7 +195,7 @@
     },
     {
       "id": "community-open-flag",
-      "file": "test/contract.test.mjs",
+      "file": "test/contract.test.ts",
       "operations": [
         "house"
       ],
@@ -187,7 +203,7 @@
     },
     {
       "id": "get-query",
-      "file": "test/contract.test.mjs",
+      "file": "test/contract.test.ts",
       "operations": [
         "get_edge_stories",
         "get_channel_messages"
@@ -196,7 +212,7 @@
     },
     {
       "id": "replay-path-inputs",
-      "file": "test/contract.test.mjs",
+      "file": "test/contract.test.ts",
       "operations": [
         "get_replay_channel",
         "get_replay_channel_chunk",
@@ -206,7 +222,7 @@
     },
     {
       "id": "tool-isolation",
-      "file": "test/contract.test.mjs",
+      "file": "test/contract.test.ts",
       "operations": [
         "start_phone_number_auth",
         "complete_phone_number_auth",
@@ -237,7 +253,7 @@
     },
     {
       "id": "guest-post-path-inputs",
-      "file": "test/contract.test.mjs",
+      "file": "test/contract.test.ts",
       "operations": [
         "one_tap_join_channel_empty",
         "one_tap_join_channel_single",
@@ -250,7 +266,7 @@
     },
     {
       "id": "safe-destinations",
-      "file": "test/contract.test.mjs",
+      "file": "test/contract.test.ts",
       "operations": [
         "me"
       ],
@@ -273,7 +289,7 @@
   "discoveredDefects": [
     {
       "id": "unsafe-integer-identifiers",
-      "source": "src/contract.mjs: safeIntegerSchema / compileContract",
+      "source": "src/contract.ts: safeIntegerSchema / compileContract",
       "status": "fixed-and-regression-passed",
       "basis": "Parent reproduced unsafeNumericIdentifierAccepted=true before fixing compiled numeric bounds; unsafe JavaScript integers can be rounded before dispatch.",
       "expectedBehavior": "Reject numeric identifiers above Number.MAX_SAFE_INTEGER or below its negative while preserving arbitrary opaque string representations; consumer precision protection is not an invented upstream ID range.",
@@ -281,7 +297,7 @@
     },
     {
       "id": "dot-segment-path-normalization",
-      "source": "src/contract.mjs: compileContract path guard",
+      "source": "src/contract.ts: compileContract path guard",
       "status": "fixed-and-regression-passed",
       "basis": "Parent reproduced encodedTraversalSpecAccepted=true before rejecting normalized traversal paths.",
       "expectedBehavior": "Reject literal and percent-encoded dot segments, encoded slash/backslash, URL delimiters, control/whitespace and origin/server overrides before dispatch.",
@@ -289,7 +305,7 @@
     },
     {
       "id": "guest-post-path-arguments",
-      "source": "src/contract.mjs: compileContract non-GET parameter merge",
+      "source": "src/contract.ts: compileContract non-GET parameter merge",
       "status": "fixed-and-regression-passed",
       "basis": "Required excluded POST guest path parameters were previously absent from compiled argument validation.",
       "expectedBehavior": "Validate every required opaque path argument without coercion and preserve all guest operations' exclusion from AI tools.",
@@ -374,7 +390,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "manual-authentication-challenge-and-session-issuance",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Owner-approved challenge starts once; actual delivery/error metadata recorded without phone/code/token values; SMS request is not login success.",
@@ -481,7 +497,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "manual-authentication-challenge-and-session-issuance",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Actual manual challenge completion produces an applicable session and a protected me business-success response; issuance metadata captured, never inferred from an existing session.",
@@ -569,7 +585,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "manual-authentication-challenge-and-session-issuance",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "A single explicit owner resend is distinguished from challenge start; actual delivery result observed without automated retries.",
@@ -643,7 +659,7 @@
           "safe-destinations"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "authorized-resource-read-and-permission-boundaries",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Protected account identity/business success observed; revocation/expiry denial and CSRF rejection remain separate gaps.",
@@ -1096,7 +1112,7 @@
           "get-query"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "authorized-resource-read-and-permission-boundaries",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Authorized activity payload and unchanged returned cursor observed; continuation and expiry remain pending.",
@@ -1462,7 +1478,7 @@
           "identifier-representation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "authorized-resource-read-and-permission-boundaries",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "A genuine username or user ID resolves the intended profile; other selector, permissions, and denial cases require separate evidence.",
@@ -1565,7 +1581,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "consented-remote-state-transition-and-permission-boundaries",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Explicitly approved target relationship is verified after one dispatch; notifications and ambiguous results prohibit automatic retries.",
@@ -1673,7 +1689,7 @@
           "community-open-flag"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "authorized-resource-read-and-permission-boundaries",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Actual selector resolves the intended permitted community using explicit open flag; both identifier variants and permission denial remain separate cases.",
@@ -1794,7 +1810,7 @@
           "community-selectors"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "authorized-resource-read-and-permission-boundaries",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Actual message collection or documented empty-page semantics are observed; success-only sampled response does not demonstrate retrieval.",
@@ -1898,7 +1914,7 @@
           "opaque-resource-ids"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "authorized-resource-read-and-permission-boundaries",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Genuine parent message ID resolves an authorized thread; not attempted until such an ID is available.",
@@ -2366,7 +2382,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "consented-multipart-media-or-invite-lifecycle",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Owner-approved actual invite and phone form produce verified membership/account effects; no synthetic invite or automated challenge.",
@@ -2455,7 +2471,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "consented-multipart-media-or-invite-lifecycle",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Explicit approved actual event RSVP is reflected in remote state; attendee visibility/notification semantics remain unknown.",
@@ -2841,7 +2857,7 @@
           "explicit-privacy"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "consented-remote-state-transition-and-permission-boundaries",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Approved participants/privacy produce one actual conversation with matching visibility; verify ambiguous creation before another attempt.",
@@ -2967,7 +2983,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "consented-multipart-media-or-invite-lifecycle",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Consented actual recorded audio with genuine client-issued segment/batch IDs is accepted and playable by authorized recipients; media encoding/limits remain unverified.",
@@ -3414,7 +3430,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "consented-remote-state-transition-and-permission-boundaries",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Explicit deletion scope/irreversibility approved and genuine remote disappearance/access effects verified; never use a live resource as an unapproved test fixture.",
@@ -3520,7 +3536,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "consented-multipart-media-or-invite-lifecycle",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Manual approved legitimate invite redemption verifies resulting account/membership effects without synthesized challenge inputs.",
@@ -3685,7 +3701,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "consented-remote-state-transition-and-permission-boundaries",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Approved explicit privacy/recording/participation settings produce one actual room with expected visibility; no inferred privacy enums.",
@@ -3844,7 +3860,7 @@
           "get-query"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "authorized-resource-read-and-permission-boundaries",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Actual permitted room produces a message collection or verified empty-chat result; sampled 400 remains unresolved without consented participation/context.",
@@ -4031,7 +4047,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "consented-remote-state-transition-and-permission-boundaries",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "A single explicitly approved refresh affects a genuine joined room session; renewal timing and background-loop policy remain unverified.",
@@ -4195,7 +4211,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "consented-remote-state-transition-and-permission-boundaries",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Explicit role/microphone consent and moderator permission produce actual speaker state; audio transport and microphone activation are not inferred from HTTP.",
@@ -4315,7 +4331,7 @@
           "paired-hand-flags"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "consented-remote-state-transition-and-permission-boundaries",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Approved complementary raise/lower request changes actual room hand state; grant/moderator visibility verified separately.",
@@ -4650,7 +4666,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "authorized-media-access-and-decode",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "An authorized genuine replay yields metadata/access contract; metadata is not evidence of decoded audio output.",
@@ -4723,7 +4739,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "authorized-media-access-and-decode",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "A genuine authorized replay/chunk path yields actual media that can be decoded and played; codec/access/expiry semantics must be observed.",
@@ -4790,7 +4806,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "authorized-media-access-and-decode",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "An authorized genuine highlight resolves intended metadata/media; audio playback remains separate proof.",
@@ -4896,7 +4912,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "authorized-guest-membership-lifecycle",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Actual authorized browser-issued invite/challenge/session joins a permitted listener flow; disabled-listening rejection must not be suppressed as success.",
@@ -5190,7 +5206,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "consented-multipart-media-or-invite-lifecycle",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Explicitly consented authorized guest audio form uploads genuine audio and is playable; caller credentials/format/limits remain prerequisites.",
@@ -5258,7 +5274,7 @@
           "guest-post-path-inputs"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "authorized-guest-membership-lifecycle",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Authorized actual browser flow supplies the genuine zero-path-argument variant; verify guest membership and permission/challenge rules.",
@@ -5331,7 +5347,7 @@
           "guest-post-path-inputs"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "authorized-guest-membership-lifecycle",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Actual browser-issued single positional argument yields verified permitted guest membership; argument semantics must not be invented.",
@@ -5410,7 +5426,7 @@
           "guest-post-path-inputs"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "authorized-guest-membership-lifecycle",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Actual browser-issued paired positional arguments yield verified guest membership; preserve exact path order and authorization.",
@@ -5496,7 +5512,7 @@
           "guest-post-path-inputs"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "authorized-guest-membership-lifecycle",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Actual browser-issued three positional arguments yield verified guest membership; no synthetic IDs, challenge bypass, or inferred field meanings.",
@@ -5587,7 +5603,7 @@
           "guest-post-path-inputs"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "authorized-guest-membership-lifecycle",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Single explicitly approved refresh of genuine guest state preserves browser argument order; interval/renewal semantics unverified.",
@@ -5679,7 +5695,7 @@
           "guest-post-path-inputs"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "authorized-guest-membership-lifecycle",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Actual guest session ends with the observed wrapper positional order; verify membership rather than assume HTTP success.",
@@ -5760,7 +5776,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "consented-event-transport-and-privacy",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "An explicitly approved genuine client event is accepted with understood event schema/retention; never emit speculative account telemetry for tests.",
@@ -5849,7 +5865,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "consented-event-transport-and-privacy",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Approved genuine guest event is attributable to the authorized browser guest context; privacy/retention contract required.",
@@ -5950,7 +5966,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "consented-event-transport-and-privacy",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Approved genuine form-urlencoded event uses serialized optional event_data with actual acceptance; blocked home-page attempts are not upstream success.",
@@ -6177,7 +6193,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "consented-financial-processing-or-call",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Manual owner-approved actual provider setup produces understood financial side effects and real setup identifiers; never auto-retry.",
@@ -6259,7 +6275,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "consented-financial-processing-or-call",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Owner-approved genuine provider-issued owned payment method is attached with financial effects understood and verified; no card credentials accepted.",
@@ -6436,7 +6452,7 @@
           "tool-isolation"
         ],
         "deterministicStatus": "passed-offline-consumer-tests",
-        "file": "test/contract.test.mjs",
+        "file": "test/contract.test.ts",
         "meaningfulLiveFamily": "consented-financial-processing-or-call",
         "liveStatus": "pending-owner-consent-and-prerequisites",
         "observableAcceptance": "Explicit call/microphone/financial consent and verified caller identity start a genuine call with real media input/output and understood billing; authenticated and public-web branches require distinct evidence.",

@@ -87,7 +87,7 @@
     "limitations": "Windows stores DPAPI ciphertext; macOS/Linux store the jar in Keychain/Secret Service and a reference in the file. Linux requires an unlocked persistent provider and user D-Bus session, with no kernel-keyring fallback. macOS/Linux native verification is pending. None of these backends protects against malware running as the saving user or proves server revocation. Sessions are not portable across OS/users."
   },
   "x-audio-service": {
-    "scope": "Reusable direct JavaScript RTC/media/control-transport core; existing HTTP API is membership/stage control plane. MCP exposes HTTP only, never audio; no additional upstream endpoints",
+    "scope": "Reusable direct strict TypeScript RTC/media/control-transport core with compiled ESM/declaration package exports; existing HTTP API is membership/stage control plane. MCP exposes HTTP only, never audio; no additional upstream endpoints",
     "documentation": "docs/audio.md",
     "module": "clubhouse-ai/audio",
     "methods": ["state", "status", "connect", "receive", "publishAgent", "publishFile", "publishMicrophone", "stopPublishing", "disconnect", "close"],

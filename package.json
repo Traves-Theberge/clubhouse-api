@@ -2,25 +2,33 @@
   "name": "clubhouse-ai",
   "version": "1.0.0",
   "private": true,
-  "description": "Unofficial Clubhouse API, direct agent audio core and optional stdio MCP adapter",
+  "description": "Unofficial Clubhouse API, strict TypeScript agent audio core and optional stdio MCP adapter",
   "type": "module",
   "exports": {
-    "./api": "./src/client.mjs",
-    "./audio": "./src/audio-service.mjs"
+    "./api": {
+      "types": "./dist/src/client.d.ts",
+      "import": "./dist/src/client.js"
+    },
+    "./audio": {
+      "types": "./dist/src/audio-service.d.ts",
+      "import": "./dist/src/audio-service.js"
+    }
   },
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "start": "node src/server.mjs",
-    "docs": "node src/docs.mjs",
-    "login": "node src/cli.mjs login",
-    "status": "node src/cli.mjs status",
-    "audio:authorize": "node src/audio-cli.mjs authorize",
-    "audio:revoke": "node src/audio-cli.mjs revoke",
-    "transcription:setup": "node src/transcription/setup.mjs",
-    "validate": "node scripts/validate.mjs",
-    "test": "node --test test/*.test.mjs"
+    "build": "tsc -p tsconfig.json && node dist/scripts/copy-assets.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/src/server.js",
+    "docs": "node dist/src/docs.js",
+    "login": "node dist/src/cli.js login",
+    "status": "node dist/src/cli.js status",
+    "audio:authorize": "node dist/src/audio-cli.js authorize",
+    "audio:revoke": "node dist/src/audio-cli.js revoke",
+    "transcription:setup": "node dist/src/transcription/setup.js",
+    "validate": "npm run build && node dist/scripts/validate.js",
+    "test": "npm run build && node --test dist/test/*.test.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.20.0",
@@ -33,6 +41,8 @@
     "tough-cookie": "^6.0.0"
   },
   "devDependencies": {
-    "@apidevtools/swagger-parser": "^12.0.0"
+    "@apidevtools/swagger-parser": "^12.0.0",
+    "@types/node": "22.20.5",
+    "typescript": "7.0.2"
   }
 }

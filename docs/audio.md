@@ -1,6 +1,6 @@
 # AI-facing room audio and local transcripts
 
-The reusable `src/audio-service.mjs` module receives private-room audio and local transcripts, and accepts generated binary media for explicit finite publication. The existing HTTP API is the membership/stage control plane; this direct core is the RTC/media/control-transport plane. MCP exposes only the HTTP layer, never audio. There is no built-in TTS or physical microphone by default; approved files and microphones remain optional explicit operator sources.
+The reusable `src/audio-service.ts` module receives private-room audio and local transcripts, and accepts generated binary media for explicit finite publication. Build with `npm run build`; `clubhouse-ai/audio` resolves the compiled ESM module and TypeScript declarations in `dist/src`. The existing HTTP API is the membership/stage control plane; this direct core is the RTC/media/control-transport plane. MCP exposes only the HTTP layer, never audio. There is no built-in TTS or physical microphone by default; approved files and microphones remain optional explicit operator sources.
 
 The direct `clubhouse-ai/audio` path was exercised with real generated speech: Uint8Array publication → SDK BufferSource → receive AudioWorklet → 37 binary PCM events (125696 bytes) → local faster-whisper 1.2.1/base CPU/int8. It returned “The agent can hear audio and return a transcript.” Stream-relative segment bounds, source inventory, receiving during publication stop, local shutdown and lease release passed. Identity, membership and RTC transport were fixtures; zero Clubhouse requests and no microphone capture. Public-client evidence establishes Agora/PubNub and 45-second presence; authenticated join/stage, private creation and independent peer-received audio remain unverified.
 
@@ -41,7 +41,7 @@ npm run audio:revoke -- --all
 
 Illustrative application code, from a module in the repository root (requires prior operator approval and protected login; not a verification script):
 
-```js
+```ts
 import { createAudioService } from 'clubhouse-ai/audio';
 import { once } from 'node:events';
 
