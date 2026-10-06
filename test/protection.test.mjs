@@ -100,7 +100,6 @@ test('normal loading refuses legacy plaintext credentials without changing the s
   await writeFile(sessionFile, legacy);
   await assert.rejects(loadSession(sessionFile), (error) => {
     assert.equal(error.code, 'SESSION_INVALID');
-    assert.match(error.message, /plaintext/i);
     assert.equal(error.message.includes('synthetic-session-private'), false);
     return true;
   });

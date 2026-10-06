@@ -1,0 +1,220 @@
+import { spawn } from 'node:child_process';
+import { chmod, lstat, mkdir, readdir, realpath, rename, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { acquireLocalLease } from '../rate-limit.mjs';
+import { TranscriptionError } from './errors.mjs';
+import { actionableError } from '../errors.mjs';
+import { absoluteLocalPath, assertNoSymlinks, assertProtected, assertTrustedDirectory, assertTrustedPython, commitConfiguration,
+  createProtectedDirectory, fileDigest, installationRoot, MODEL_FILES, TRANSCRIPTION_CONFIG_FILE, WHISPER_VERSION } from './configuration.mjs';
+import { offlineEnvironment } from './protocol.mjs';
+
+// Release URL and SHA256 verified against https://pypi.org/pypi/faster-whisper/1.2.1/json.
+const WHISPER_WHEEL = 'https://files.pythonhosted.org/packages/05/99/49ee85903dee060d9f08297b4a342e5e0bcfca2f027a07b4ee0a38ab13f9/faster_whisper-1.2.1-py3-none-any.whl#sha256=79a66ad50688c0b794dd501dc340a736992a6342f7f95e5811be60b5224a26a7';
+const SETUP_MODEL = fileURLToPath(new URL('./setup_model.py', import.meta.url));
+const PROBE = 'import json,sys,venv; print(json.dumps({"python":sys.executable,"version":list(sys.version_info[:2]),"bits":64 if sys.maxsize>2**32 else 32}))';
+const MAX_SETUP_OUTPUT = 16 * 1024;
+
+function setupError(code = 'TRANSCRIPTION_SETUP_FAILED') { return new TranscriptionError(code); }
+function onlineEnvironment() {
+  const environment = offlineEnvironment();
+  delete environment.HF_HUB_OFFLINE;
+  delete environment.TRANSFORMERS_OFFLINE;
+  environment.HF_HUB_DISABLE_XET = '1';
+  return environment;
+}
+function run(program, args, { timeoutMs, capture = false, environment = offlineEnvironment() }) {
+  return new Promise((resolvePromise, reject) => {
+    let timedOut = false, outputSize = 0, output = [], settled = false;
+    const child = spawn(program, args, { env: environment, windowsHide: true, stdio: ['ignore', capture ? 'pipe' : 'ignore', 'ignore'] });
+    function finish(error, value) {
+      if (settled) return;
+      settled = true; clearTimeout(timer);
+      if (error) reject(error); else resolvePromise(value);
+    }
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+      finish(setupError('TRANSCRIPTION_SETUP_TIMEOUT'));
+    }, timeoutMs);
+    child.on('error', () => finish(setupError()));
+    if (capture) child.stdout.on('data', (bytes) => {
+      outputSize += bytes.length;
+      if (outputSize > MAX_SETUP_OUTPUT) { child.kill('SIGKILL'); finish(setupError()); }
+      else output.push(bytes);
+    });
+    child.on('close', (code) => {
+      if (timedOut) finish(setupError('TRANSCRIPTION_SETUP_TIMEOUT'));
+      else if (code !== 0) finish(setupError());
+      else finish(null, capture ? Buffer.concat(output).toString('utf8') : null);
+    });
+  });
+}
+async function probe(program, prefix = []) {
+  const data = JSON.parse(await run(program, [...prefix, '-I', '-c', PROBE], { timeoutMs: 30_000, capture: true }));
+  if (!absoluteLocalPath(data.python) || !Array.isArray(data.version) || data.version.length !== 2
+    || data.version[0] !== 3 || !Number.isInteger(data.version[1]) || data.version[1] < 9 || data.bits !== 64) throw setupError('TRANSCRIPTION_SETUP_INVALID');
+  const python = await realpath(data.python);
+  await assertTrustedPython(python);
+  return python;
+}
+async function choosePython(python) {
+  if (python !== undefined) {
+    if (!absoluteLocalPath(python)) throw setupError('TRANSCRIPTION_SETUP_INVALID');
+    python = resolve(python);
+    await assertTrustedPython(python);
+    return probe(python);
+  }
+  // Only inspect already installed executables; no uv/py install or download command.
+  const candidates = process.platform === 'win32' ? [['py', ['-3']], ['python', []], ['python3', []]] : [['python3', []], ['python', []]];
+  for (const [program, prefix] of candidates) {
+    try { return await probe(program, prefix); } catch { /* Discovery may try a different installed executable, never rerun setup. */ }
+  }
+  throw setupError('TRANSCRIPTION_SETUP_INVALID');
+}
+async function restrictPosixTree(root) {
+  if (process.platform === 'win32') return;
+  async function visit(path) {
+    const stat = await lstat(path);
+    if (stat.isSymbolicLink()) {
+      const target = await realpath(path);
+      if (target !== root && !target.startsWith(`${root}/`)) throw setupError();
+      return;
+    }
+    if (stat.uid !== process.getuid()) throw setupError();
+    await chmod(path, stat.isDirectory() || (stat.mode & 0o111) ? 0o700 : 0o600);
+    if (stat.isDirectory()) for (const entry of await readdir(path)) await visit(join(path, entry));
+  }
+  await visit(root);
+}
+function validateDownload(download) {
+  if (!download || Object.keys(download).length !== 2 || !/^[a-f0-9]{40}$/.test(download.revision)
+    || !Array.isArray(download.files) || download.files.length !== MODEL_FILES.length) throw setupError();
+  const seen = new Set();
+  let total = 0;
+  for (const entry of download.files) {
+    if (!entry || Object.keys(entry).length !== 3 || !MODEL_FILES.includes(entry.name) || seen.has(entry.name)
+      || !Number.isSafeInteger(entry.size) || entry.size < 1 || !/^[a-f0-9]{64}$/.test(entry.sha256)) throw setupError();
+    seen.add(entry.name); total += entry.size;
+  }
+  if (total > 256 * 1024 * 1024) throw setupError();
+}
+async function installModel(download, staging, root) {
+  const target = join(root, `base-${download.revision}`);
+  let existing = false;
+  try { await lstat(target); existing = true; } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (!existing) {
+    await rename(staging, target);
+    return { path: target, created: true };
+  }
+  await assertNoSymlinks(target);
+  const paths = [target];
+  const entries = await readdir(target);
+  if (entries.length !== MODEL_FILES.length || entries.some((name) => !MODEL_FILES.includes(name))) throw setupError();
+  for (const entry of download.files) {
+    const path = join(target, entry.name);
+    await assertNoSymlinks(path); paths.push(path);
+    const actual = await fileDigest(path, 256 * 1024 * 1024);
+    if (actual.size !== entry.size || actual.sha256 !== entry.sha256) throw setupError();
+  }
+  await assertProtected(paths);
+  await rm(staging, { recursive: true, force: true });
+  return { path: target, created: false };
+}
+
+// root/configFile are trusted test/operator options, not part of the agent media API.
+export async function setupLocalTranscription({ python, root, configFile } = {}) {
+  configFile ??= root ? join(dirname(root), 'transcription.json') : TRANSCRIPTION_CONFIG_FILE;
+  root ??= installationRoot(configFile);
+  if (!absoluteLocalPath(configFile) || !absoluteLocalPath(root)) throw setupError('TRANSCRIPTION_SETUP_INVALID');
+  configFile = resolve(configFile); root = resolve(root);
+  if (root !== installationRoot(configFile)) throw setupError('TRANSCRIPTION_SETUP_INVALID');
+  let lease, runtime, staging, newModel, committed = false, configurationWriteAttempted = false, phase = 'configuration-parent';
+  try {
+    await mkdir(dirname(configFile), { recursive: true, mode: 0o700 });
+    await assertNoSymlinks(dirname(configFile));
+    await assertTrustedDirectory(dirname(configFile));
+    await createProtectedDirectory(root);
+    phase = 'setup-ownership';
+    const ownership = await acquireLocalLease({ lockDir: join(root, 'setup.lock') });
+    if (!ownership.ok) throw setupError('TRANSCRIPTION_SETUP_BUSY');
+    lease = ownership.lease;
+    phase = 'python-prerequisite';
+    const selected = await choosePython(python);
+    runtime = join(root, `runtime-${randomUUID()}`);
+    staging = join(root, `model-download-${randomUUID()}`);
+    await createProtectedDirectory(runtime);
+    await createProtectedDirectory(staging);
+    phase = 'python-environment';
+    await run(selected, ['-I', '-m', 'venv', '--copies', runtime], { timeoutMs: 300_000 });
+    const installedPython = join(runtime, process.platform === 'win32' ? 'Scripts' : 'bin', process.platform === 'win32' ? 'python.exe' : 'python');
+    await assertNoSymlinks(installedPython);
+    phase = 'speech-dependencies';
+    await run(installedPython, ['-I', '-m', 'pip', '--isolated', 'install', '--disable-pip-version-check', '--no-input',
+      '--no-cache-dir', '--only-binary=:all:', '--index-url', 'https://pypi.org/simple', '--retries', '0', '--timeout', '30', WHISPER_WHEEL],
+    { timeoutMs: 1_200_000, environment: onlineEnvironment() });
+    phase = 'model-download-and-validation';
+    const download = JSON.parse(await run(installedPython, ['-I', '-u', SETUP_MODEL, staging],
+      { timeoutMs: 1_200_000, capture: true, environment: onlineEnvironment() }));
+    validateDownload(download);
+    phase = 'installation-protection';
+    await rm(join(staging, '.cache'), { recursive: true, force: true });
+    await restrictPosixTree(runtime);
+    await restrictPosixTree(staging);
+    // Roots are protected before installation; Windows children inherit that ACL.
+    // Verify the resulting files rather than rewriting already-private executable ACLs.
+    await assertProtected([runtime, dirname(installedPython), installedPython, join(runtime, 'pyvenv.cfg'), staging,
+      ...MODEL_FILES.map((name) => join(staging, name))]);
+    const installedModel = await installModel(download, staging, root);
+    const modelPath = installedModel.path;
+    if (installedModel.created) newModel = modelPath;
+    const record = { version: 1, backend: 'local-whisper', model: 'base', modelRevision: download.revision,
+      python: installedPython, modelPath, runtimeVersion: WHISPER_VERSION,
+      runtimeSha256: (await fileDigest(installedPython, 64 * 1024 * 1024)).sha256, files: download.files };
+    phase = 'configuration-commit';
+    configurationWriteAttempted = true;
+    await commitConfiguration(record, configFile);
+    committed = true;
+    return { configured: true, backend: 'local-whisper', model: 'base', runtimeVersion: WHISPER_VERSION,
+      modelRevision: download.revision, offlineInference: true };
+  } catch (error) {
+    const safe = error instanceof TranscriptionError && error.code.startsWith('TRANSCRIPTION_SETUP_') ? error
+      : setupError(error instanceof TranscriptionError && phase.endsWith('prerequisite') ? 'TRANSCRIPTION_SETUP_INVALID' : 'TRANSCRIPTION_SETUP_FAILED');
+    safe.phase = phase;
+    safe.configurationWriteAttempted = configurationWriteAttempted;
+    if (['ENOENT', 'EACCES', 'EPERM', 'ENOSPC', 'EBUSY'].includes(error.code)) safe.filesystemCode = error.code;
+    throw safe;
+  } finally {
+    if (staging) await rm(staging, { recursive: true, force: true }).catch(() => {});
+    if (runtime && !committed) await rm(runtime, { recursive: true, force: true }).catch(() => {});
+    if (newModel && !committed) await rm(newModel, { recursive: true, force: true }).catch(() => {});
+    if (lease) {
+      const released = await lease.release();
+      if (!released.ok) {
+        const error = setupError('TRANSCRIPTION_SETUP_BUSY');
+        error.phase = 'setup-ownership-release';
+        error.configurationWriteAttempted = configurationWriteAttempted;
+        throw error;
+      }
+    }
+  }
+}
+function argumentsFrom(argv) {
+  if (argv.length === 0) return {};
+  if (argv.length !== 2 || argv[0] !== '--python' || !absoluteLocalPath(argv[1])) throw setupError('TRANSCRIPTION_SETUP_INVALID');
+  return { python: argv[1] };
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try { console.log(JSON.stringify({ ok: true, ...await setupLocalTranscription(argumentsFrom(process.argv.slice(2))) })); }
+  catch (error) {
+    const safe = error instanceof TranscriptionError ? error : setupError();
+    console.error(JSON.stringify({ ok: false, error: actionableError(safe.code, safe.message, {
+      operationId: 'transcription:setup', phase: safe.phase ?? 'setup-arguments',
+      context: { operatorOnly: true, backend: 'local-whisper', model: 'base',
+        filesystemCode: safe.filesystemCode ?? null, configurationWriteAttempted: safe.configurationWriteAttempted === true,
+        localConfigurationMayHaveChanged: safe.configurationWriteAttempted === true },
+    }) }));
+    process.exitCode = 1;
+  }
+}

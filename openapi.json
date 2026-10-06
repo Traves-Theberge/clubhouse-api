@@ -55,6 +55,24 @@
       "CsrfToken": []
     }
   ],
+  "x-ai": {
+    "scope": "Local MCP/CLI behavior only; not native Clubhouse response schemas or additional HTTP operations",
+    "errors": {
+      "documentation": "docs/errors.md",
+      "resource": "clubhouse://errors",
+      "envelope": "error:{code,message,details}; failed MCP results have ok:false and isError:true",
+      "details": ["operationId", "phase", "httpStatus", "requestAttempted", "remoteOutcome", "mutationMayHaveCompleted", "automaticRetry", "retryAfterMs", "recovery"],
+      "optionalDetails": ["httpMethod", "endpoint", "validationIssues", "context", "runtimeDiagnostics"],
+      "reporting": "Report code, operation, phase, observed status or no response, known minimum delay or unknown, safe state and unconfirmed effects. Never expose argument values, private paths, secrets, raw SDK exceptions or SDK-generated authenticated URLs.",
+      "outcomes": "An attempt is not confirmed completion. HTTP200 success:false is UPSTREAM_BUSINESS_ERROR; HTTP403 requires visibility/role/permission/CSRF inspection before assuming session expiry. Missing frames differ from silent PCM and failed reception.",
+      "recovery": "No automatic retry. Resolve an ambiguous mutation through authorized state inspection before deciding on a manual attempt. Honor exact known retryAfterMs; null is unknown, not zero.",
+      "audioLeave": "REMOTE_LEAVE_UNCONFIRMED is failure despite local stop; inspect context.leaveFailure and membership. Shutdown never automatically retries an earlier failed leave; explicit later disconnect may retry respecting policy.",
+      "operatorCli": "Typed explanatory errors with safe phase/filesystem code and localPolicyMayHaveChanged; private file paths and raw exception text withheld"
+    },
+    "metering": "Protected login me verification and status use the shared HTTP limiter with no automatic retry. Human official-page/SMS traffic and provider RTC/control transport are not metered as Clubhouse service HTTP calls; service join/presence/leave are.",
+    "revocation": "Grants polled every one second; no hard real-time guarantee. Explicit publishing bounded to at most 30000 ms.",
+    "credentialBoundary": "No secrets in bridge HTML/navigation URLs, logs or MCP. Provider SDK TLS protocol requests may carry authenticators such as PubNub authKey; never print SDK-generated authenticated URLs."
+  },
   "x-credential-storage": {
     "scope": "Local MCP service; not an upstream storage contract",
     "transport": "cookie",
@@ -67,6 +85,27 @@
     "historicalCompletionResponseCaptured": false,
     "evidence": "research/authentication-transport.json",
     "limitations": "Windows stores DPAPI ciphertext; macOS/Linux store the jar in Keychain/Secret Service and a reference in the file. Linux requires an unlocked persistent provider and user D-Bus session, with no kernel-keyring fallback. macOS/Linux native verification is pending. None of these backends protects against malware running as the saving user or proves server revocation. Sessions are not portable across OS/users."
+  },
+  "x-audio-service": {
+    "scope": "Reusable direct JavaScript RTC/media/control-transport core; existing HTTP API is membership/stage control plane. MCP exposes HTTP only, never audio; no additional upstream endpoints",
+    "documentation": "docs/audio.md",
+    "module": "clubhouse-ai/audio",
+    "methods": ["state", "status", "connect", "receive", "publishAgent", "publishFile", "publishMicrophone", "stopPublishing", "disconnect", "close"],
+    "activation": "No audio tool discovery, restart or startup-grant restriction; current operator grants checked per operation. HTTP MCP inventory remains 67 operations, 15 default reads and 21 optional writes",
+    "authorization": "Fixed ~/.clubhouse-ai/audio-policy.json; operator CLI only, private disposable room; --receive includes join and 45-second presence heartbeat; --agent-audio grants separate agentAudio generated-byte publication; optional file/microphone grants are operator sources; each authorization replaces the room grant; maximum 60 minutes; polled every one second without a hard real-time guarantee; publication maximum 30000 ms; agent cannot create/broaden grants or transcription configuration",
+    "transport": "Agora 4.24.1 and PubNub 13.0.3 through an isolated headed Chromium implementation bridge",
+    "evidence": "Direct clubhouse-ai/audio package construction, Uint8Array publication, real SDK BufferSource/receive AudioWorklet continuous PCM events and actual local CPU/int8 Whisper recognition passed. Stream-relative segment bounds, publication-stop isolation, source inventory and cleanup verified. Identity/membership/RTC transport were fixtures; zero Clubhouse requests, no mic. Public client establishes Agora/PubNub/45-second presence; authenticated join/stage, private creation, live RTC and independent peer evidence remain unverified",
+    "conditions": "connect obtains fresh successful me through existing client, then guarded join/presence/leave; exact approved private DM visibility, credentials and self membership required; unknown/broader visibility rejected. Audience/no microphone initially. Existing API controls stage; finite publication needs current stage and healthy control. No automatic promotion/renewal/rejoin",
+    "stageControl": "Explicit authorized stage changes use existing HTTP API while media remains connected; core observes PubNub permission updates, never auto-promotes. Stop/disconnect before independently replacing/leaving membership, not before stage changes",
+    "results": "state returns sanitized local state; receive returns single-consumer async iterable; other methods return plain {ok,status,data,error}, never MCP content or envelope/audio wrappers",
+    "receive": "receive({transcribe:true,chunkDurationMs:5000}); independent audio events {type:audio,pcm:Uint8Array,format:pcm16,sampleRate:16000,channels:1,startMs,durationMs}; producer drains every100ms without awaiting recognition. Queued audio <=160000 bytes/five seconds; backlog terminates AUDIO_RECEIVE_OVERFLOW, never silently drops; competing receive AUDIO_RECEIVE_BUSY",
+    "timelineAndLoss": "startMs and segment timestamps follow cumulative delivered PCM, not room wall clock; absent captured frames do not imply captured silence. Reported browser ring loss/overwritten PCM also terminates AUDIO_RECEIVE_OVERFLOW, as does consumer queue backlog; no silent capture loss",
+    "transcription": "Operator-only approved setup installs isolated CPU/int8 faster-whisper/base; offline/local inference, no startup installs/downloads. Lazy single-flight recognizer uses same PCM chunks <=5sec. Transcript events include backend,model,language,text,segments,timestampOrigin:receive-stream,startMs,durationMs; segment times shifted to stream-relative. Error events use sanitized shared errors. Busy chunks emit transcription-gap with startMs,durationMs,reason:busy; no unbounded queue or uninterrupted coverage claim, no fabricated speakers/cloud/mock fallback. Explicit transcribe:false delivers audio without ASR",
+    "publish": "publishAgent({bytes:Uint8Array,mimeType,maxDurationMs}); actual media <=8MiB, recognized WAV/MP3/Ogg/WebM/MP4 MIME/headers, required integer duration <=30000; live agentAudio, explicit request, stage and healthy control. No paths/URLs/base64/text synthesis/TTS or mic default. Optional publishFile uses immutable SHA256-approved fileId; publishMicrophone needs separate grant/browser permission",
+    "sequence": "Operator speech setup/private receive-agentAudio approval -> direct status/connect -> consume receive events -> explicit publication with stage/control -> stopPublishing/disconnect/close -> report local/remote cleanup separately",
+    "cleanup": "Single OS-user lease; disconnect stops locally and attempts gated HTTP leave once. Unconfirmed leave returns REMOTE_LEAVE_UNCONFIRMED/ok:false, remoteLeaveConfirmed:false,membership:unknown,leaveFailure; no audio MCP isError. Shutdown never automatically retries earlier failed leave; explicit later disconnect may retry under policy",
+    "receiveLifetime": "Iterator return/cancellation cleans receive. Disconnect/receive-grant revocation cancels recognition and withholds stale queued PCM/text. stopPublishing/stage revocation does not cancel receiving. Bounded queues and explicit ASR gaps do not establish uninterrupted recording/transcription",
+    "credentialBoundary": "Transient credentials excluded from bridge HTML/navigation URLs, logs and MCP. Provider SDK TLS requests may carry authenticators according to protocol; never print SDK-generated authenticated URLs or raw SDK exception text."
   },
   "paths": {
     "/web_api/start_phone_number_web_auth": {
@@ -2042,7 +2081,7 @@
           "Conversations"
         ],
         "summary": "Create a conversation",
-        "description": "Create a conversation with explicit privacy settings and target participant IDs. social_club_id and source are optional forwarded fields. is_private and privacy_level interaction, supported privacy values, permissions and participant visibility are unknown; obtain settings from an authorized browser flow before approval. Never retry an ambiguous creation. Input required lists are conservative consumer-side requirements derived from the wrapper and safe invocation, not verified server validation. No successful response shape is known. State-changing or potentially state-changing operation. Require explicit user approval; never automatically retry after transport failure or ambiguous response.",
+        "description": "Create a conversation with explicit privacy settings and target participant IDs. The recovered official private-message UI passes privacy_level FRIENDS_OF_FRIENDS, is_private true, user_ids containing self plus selected recipients, and social_club_id null. This is client request evidence, not authenticated server acceptance or permission to contact recipients. Self-only/empty creation and deletion semantics remain unverified. source is optional. Never retry an ambiguous creation. Input required lists are conservative consumer-side requirements, not verified server validation. No successful response shape is known. Require explicit approval of participants and privacy.",
         "x-ai": {
           "expose": true,
           "readOnly": false,
@@ -2090,18 +2129,19 @@
                 "properties": {
                   "privacy_level": {
                     "type": "string",
-                    "description": "Explicit client privacy-level value. Client symbolic fallbacks are visible but their binding/server acceptance is not verified; obtain a valid value from an authorized existing client flow. No enum is asserted."
+                    "description": "Explicit client privacy-level value. The official private-message UI uses FRIENDS_OF_FRIENDS together with is_private true; other flows use FRIENDS_ONLY or SOCIAL_CLUB_MEMBERS. This is client evidence, not a verified server enum or privacy guarantee."
                   },
                   "social_club_id": {
                     "type": [
                       "string",
-                      "integer"
+                      "integer",
+                      "null"
                     ],
-                    "description": "Community/social-club identifier from an authorized discovery response; not its slug. Identifier representation and accepted range are not server-verified; preserve the upstream value."
+                    "description": "Community identifier or null. The official private-message flow sends null outside a social club. Preserve actual discovered identifier representations; accepted ranges are not server-verified."
                   },
                   "is_private": {
                     "type": "boolean",
-                    "description": "Client private-conversation/room flag. Its interaction with privacy_level is not verified; choose coherently using the authorized browser flow."
+                    "description": "The official private-message flow sets true when its UI privacy selection is DM while sending privacy_level FRIENDS_OF_FRIENDS. Server acceptance, visibility and self-only creation remain unverified."
                   },
                   "user_ids": {
                     "type": "array",
@@ -2112,7 +2152,7 @@
                       ],
                       "description": "Target participant user identifier. Identifier representation and accepted range are not server-verified; preserve the upstream value."
                     },
-                    "description": "Target participant user identifiers. Empty-list meaning, permission constraints and maximum size unverified."
+                    "description": "The official creation UI sends the current user followed by selected recipient IDs. Do not infer that empty or self-only lists are supported, and never include unapproved recipients."
                   },
                   "source": {
                     "type": "number",
@@ -2781,7 +2821,7 @@
                   },
                   "is_private": {
                     "type": "boolean",
-                    "description": "Client private-conversation/room flag. Its interaction with privacy_level is not verified; choose coherently using the authorized browser flow."
+                    "description": "Client flag, not exclusive-private visibility proof: authenticated feed evidence shows true on house rooms open to everyone. Inspect actual privacy metadata; creation privacy interaction, recipient notifications and safe solo behavior remain unverified."
                   },
                   "is_social_mode": {
                     "type": "boolean",
@@ -2854,7 +2894,7 @@
           "Rooms"
         ],
         "summary": "Join a live room",
-        "description": "Join an authorized room by channel identifier. This is a state-changing membership/listening action, not a room preview read. Audio transport, speaker permissions, returned tokens and room-state shape are unknown. Join only with approval; record any real upstream join state before using room writes. Input required lists are conservative consumer-side requirements derived from the wrapper and safe invocation, not verified server validation. No successful response shape is known. State-changing or potentially state-changing operation. Require explicit user approval; never automatically retry after transport failure or ambiguous response.",
+        "description": "Join an authorized room by channel identifier. This changes membership/listening state, not a room preview read. Public client evidence proves Agora/PubNub media/control transport; authenticated join response, stage permissions, token validity and live RTC behavior remain unverified. Joining never grants automatic microphone consent. The local core audio service requires exact private-room confirmation and credentials before media; those safety checks do not assert an upstream success schema. Input required lists are conservative consumer-side requirements derived from the wrapper and safe invocation, not verified server validation. No successful response shape is known. Require explicit user approval; never automatically retry after transport failure or ambiguous response.",
         "x-ai": {
           "expose": true,
           "readOnly": false,
@@ -3053,7 +3093,7 @@
           "Rooms"
         ],
         "summary": "Send room presence heartbeat",
-        "description": "Send presence/liveness for a joined room. This mutates or refreshes participation state; it is not a semantic read. Timing interval, expiry, permission rules and idempotence are unknown. No implicit background loop or automatic retry is prescribed. Input required lists are conservative consumer-side requirements derived from the wrapper and safe invocation, not verified server validation. No successful response shape is known. State-changing or potentially state-changing operation. Require explicit user approval; never automatically retry after transport failure or ambiguous response.",
+        "description": "Send presence/liveness for a joined room. This mutates participation state; it is not a semantic read. Public client evidence establishes a 45-second cadence, not server expiry, permissions or idempotence. The operator-approved core audio service uses that cadence through the shared HTTP gate and disconnects on failure without retry. Input required lists are conservative consumer-side requirements derived from the wrapper and safe invocation, not verified server validation. No successful response shape is known. Require explicit user approval; never automatically retry after transport failure or ambiguous response.",
         "x-ai": {
           "expose": true,
           "readOnly": false,
@@ -5523,7 +5563,7 @@
         },
         {
           "operationId": "join_channel",
-          "action": "Require explicit participation approval. Preserve real response; audio tokens/transport are unknown, joining does not grant automatic microphone consent."
+          "action": "Require explicit participation approval. Public client uses Agora/PubNub, but authenticated join/tokens/stage remain unverified. Core audio requires exact approved private join; joining does not grant microphone consent."
         },
         {
           "operationId": "get_channel_messages",
@@ -5535,7 +5575,7 @@
         },
         {
           "operationId": "active_ping",
-          "action": "Optional explicitly approved presence refresh after real join. No heartbeat interval, background loop or renewal contract is asserted."
+          "action": "Explicitly approved presence after real join. Public client cadence is 45 seconds; core audio schedules through shared gate and disconnects on failure without retry. Expiry/renewal are unverified."
         },
         {
           "operationId": "leave_channel",
@@ -5543,7 +5583,7 @@
         }
       ],
       "uncertainty": [
-        "No join response, audio transport, speaker permission, heartbeat interval or expiry verified."
+        "Public client proves Agora/PubNub and 45-second presence cadence; authenticated join response, stage permissions, expiry and actual Clubhouse RTC receive/publication remain unverified."
       ],
       "retryPolicy": "No automatic retries of room creation/join/send/ping/leave. Do not treat GET/POST choice as semantic read-only classification."
     },

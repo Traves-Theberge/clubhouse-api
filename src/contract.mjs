@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import Ajv2020 from 'ajv/dist/2020.js';
+import { ERROR_SCHEMA } from './errors.mjs';
 
 export const PROJECT_ROOT = fileURLToPath(new URL('../', import.meta.url));
 export const SPEC_FILE = fileURLToPath(new URL('../openapi.json', import.meta.url));
@@ -14,15 +15,7 @@ export const OUTPUT_SCHEMA = {
     ok: { type: 'boolean' },
     status: { type: ['integer', 'null'] },
     data: {},
-    error: {
-      anyOf: [
-        { type: 'null' },
-        {
-          type: 'object', additionalProperties: false, required: ['code', 'message'],
-          properties: { code: { type: 'string' }, message: { type: 'string' }, details: {} },
-        },
-      ],
-    },
+    error: ERROR_SCHEMA,
     evidence: {
       type: 'object', additionalProperties: false,
       required: ['operationId', 'source', 'authenticatedSuccessVerified', 'untrustedUpstream'],
@@ -53,6 +46,18 @@ function assertNoCredentialProperties(schema, id) {
   for (const value of Object.values(schema)) assertNoCredentialProperties(value, id);
 }
 
+function safeIntegerSchema(schema) {
+  if (!schema || typeof schema !== 'object') return schema;
+  const copy = Array.isArray(schema) ? schema.map(safeIntegerSchema) : Object.fromEntries(
+    Object.entries(schema).map(([key, value]) => [key, safeIntegerSchema(value)]),
+  );
+  if (copy.type === 'integer' || (Array.isArray(copy.type) && copy.type.includes('integer'))) {
+    copy.minimum = Math.max(copy.minimum ?? -Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER);
+    copy.maximum = Math.min(copy.maximum ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+  }
+  return copy;
+}
+
 export async function loadSpecification(path = SPEC_FILE) {
   return JSON.parse(await readFile(path, 'utf8'));
 }
@@ -65,7 +70,8 @@ export function compileContract(spec) {
   const ajv = new Ajv2020({ strict: false, allErrors: true, coerceTypes: false, useDefaults: false });
   const operations = new Map();
   for (const [path, item] of Object.entries(spec.paths ?? {})) {
-    if (!path.startsWith('/') || path.startsWith('//') || /[?#\\]/.test(path)) {
+    if (!path.startsWith('/') || path.startsWith('//') || /[?#\\\u0000-\u0020]/.test(path) ||
+        path.split('/').some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment)) || /%2f|%5c/i.test(path)) {
       throw new Error('Unsafe API path in specification.');
     }
     if (item.$ref || item.servers) throw new Error('Path references and server overrides are not supported.');
@@ -100,7 +106,23 @@ export function compileContract(spec) {
         inputSchema = { type: 'object', properties, additionalProperties: false, ...(required.length ? { required } : {}) };
       } else {
         inputSchema = operation.requestBody?.content?.['application/json']?.schema ?? { type: 'object', properties: {}, additionalProperties: false };
+        if (parameters.length) {
+          const properties = { ...inputSchema.properties };
+          const required = new Set(inputSchema.required ?? []);
+          for (const parameter of parameters) {
+            if (parameter.in === 'header' && !ai.expose) continue;
+            if (parameter.$ref || !['path', 'query'].includes(parameter.in) || !parameter.schema ||
+                Object.hasOwn(properties, parameter.name)) throw new Error(`Unsupported parameter for ${id}.`);
+            Object.defineProperty(properties, parameter.name, {
+              value: { ...parameter.schema, ...(parameter.description ? { description: parameter.description } : {}) },
+              enumerable: true,
+            });
+            if (parameter.required || parameter.in === 'path') required.add(parameter.name);
+          }
+          inputSchema = { ...inputSchema, properties, ...(required.size ? { required: [...required] } : {}) };
+        }
       }
+      inputSchema = safeIntegerSchema(inputSchema);
       assertNoRefs(inputSchema);
       if (ai.expose) {
         if (operation.requestBody?.content && !operation.requestBody.content['application/json']) {

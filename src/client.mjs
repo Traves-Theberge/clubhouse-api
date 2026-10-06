@@ -1,10 +1,10 @@
 import { BASE_URL, WEB_VERSION, compileContract } from './contract.mjs';
 import { LocalError, loadSession, resolveSessionFile, saveSession } from './session.mjs';
+import { createRateLimiter } from './rate-limit.mjs';
+import { actionableError } from './errors.mjs';
 
 export const DEFAULT_TIMEOUT_MS = 20_000;
 export const DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
-export const MIN_REQUEST_INTERVAL_MS = 250;
-const sessionStates = new Map();
 const SENSITIVE_KEY = /cookie|authorization|authentication|(?:^|[_-])auth(?:$|[_-])|credentials|csrf|token|password|secret|verification.?code|api.?key|session.?id/i;
 
 export function redact(value, secrets = []) {
@@ -24,19 +24,38 @@ export function redact(value, secrets = []) {
   return value;
 }
 
+function collectResponseSecrets(value, secrets) {
+  const found = new Set(secrets);
+  const pending = [[value, false]];
+  while (pending.length) {
+    const [item, protectedValue] = pending.pop();
+    if (typeof item === 'string') {
+      if (protectedValue && item && !found.has(item)) { found.add(item); secrets.push(item); }
+    } else if (Array.isArray(item)) {
+      for (const child of item) pending.push([child, protectedValue]);
+    } else if (item && typeof item === 'object') {
+      for (const [key, child] of Object.entries(item)) pending.push([child, protectedValue || SENSITIVE_KEY.test(key)]);
+    }
+  }
+}
+
 function evidence(operation, id) {
   return {
-    operationId: id,
+    operationId: operation ? id : 'unknown_tool',
     source: operation?.ai.evidence ?? 'client-derived',
     authenticatedSuccessVerified: false,
     untrustedUpstream: true,
   };
 }
 
-function failure(operation, id, code, message, status = null, data = null, details) {
+function failure(operation, id, code, message, status = null, data = null, details, requestContext = {}) {
   return {
     ok: false, status, data,
-    error: { code, message, ...(details === undefined ? {} : { details }) },
+    error: actionableError(code, message, {
+      operationId: operation ? id : null, httpStatus: status, httpMethod: operation?.method, endpoint: operation?.path,
+      mutatesRemote: operation ? !operation.ai.readOnly : false,
+      ...(Array.isArray(details) ? { validationIssues: details } : details), ...requestContext,
+    }),
     evidence: evidence(operation, id),
   };
 }
@@ -68,7 +87,14 @@ export function buildRequest(operation, args) {
     throw new LocalError('UNAPPROVED_HOST', 'Only https://www.clubhouse.com is approved. Validate the local specification.');
   }
   url.search = query.toString();
-  return { url, body: operation.method === 'GET' ? undefined : JSON.stringify(args) };
+  let body;
+  if (operation.method !== 'GET') {
+    const parameterNames = new Set(operation.parameters.map(({ name }) => name));
+    body = JSON.stringify(parameterNames.size
+      ? Object.fromEntries(Object.entries(args).filter(([name]) => !parameterNames.has(name)))
+      : args);
+  }
+  return { url, body };
 }
 
 async function readBoundedResponse(response, maxBytes) {
@@ -107,11 +133,14 @@ export function createClient({
   timeoutMs = DEFAULT_TIMEOUT_MS,
   maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES,
   now = Date.now,
+  rateLimiter = createRateLimiter({ now }),
+  onPrivateResult,
 } = {}) {
   if (!(operations instanceof Map)) throw new Error('createClient requires a specification or compiled operations.');
   if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || !Number.isInteger(maxResponseBytes) || maxResponseBytes <= 0) {
     throw new Error('Timeout and response size limits must be positive integers.');
   }
+  if (onPrivateResult !== undefined && typeof onPrivateResult !== 'function') throw new Error('Private result handler must be a trusted function.');
   return {
     operations,
     enableWrites,
@@ -124,25 +153,33 @@ export function createClient({
         return failure(operation, id, 'WRITES_DISABLED', 'Remote writes are disabled. Enable CLUBHOUSE_ENABLE_WRITES=1 locally and restart the service only if you intend this side effect.');
       }
       if (!operation.validate(args)) {
-        const details = operation.validate.errors.map(({ instancePath, keyword, message }) => ({ instancePath, keyword, message }));
-        return failure(operation, id, 'INVALID_INPUT', 'Arguments do not match the tool schema. Correct the reported fields and try again.', null, null, details);
+        const validationIssues = operation.validate.errors.map(({ instancePath, keyword, message, params }) => ({
+          instancePath, keyword, message,
+          constraints: Object.fromEntries(Object.entries(params).filter(([key]) => key !== 'additionalProperty')),
+          ...(params.additionalProperty ? { unexpectedField: /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(params.additionalProperty) && !SENSITIVE_KEY.test(params.additionalProperty) ? params.additionalProperty : '[unsupported field name withheld]' } : {}),
+        }));
+        return failure(operation, id, 'INVALID_INPUT', 'Arguments do not match the advertised input schema. Inspect the field constraints and supported fields; no HTTP request was attempted.', null, null,
+          { phase: 'validation', validationIssues, context: { supportedFields: Object.keys(operation.inputSchema.properties ?? {}) } });
       }
-      let state = sessionStates.get(sessionFile);
-      if (!state) {
-        state = { busy: false, lastAttempt: -Infinity };
-        sessionStates.set(sessionFile, state);
+      const admission = await rateLimiter.acquire({ write: !operation.ai.readOnly });
+      if (!admission.ok) {
+        return failure(operation, id, admission.code, admission.message, null, null,
+          { phase: 'admission', retryAfterMs: admission.retryAfterMs });
       }
-      if (state.busy) return failure(operation, id, 'BUSY', 'Another local call is using this session. Wait for it to finish before trying again; requests are not queued.');
-      const elapsed = now() - state.lastAttempt;
-      if (elapsed < MIN_REQUEST_INTERVAL_MS) {
-        return failure(operation, id, 'RATE_LIMITED', 'The local request spacing policy allows one call per 250 ms. Wait at least 250 ms and try again; this is not an upstream quota.');
-      }
-      state.busy = true;
-      state.lastAttempt = now();
       let status = null;
       let timer;
+      let retryAfter = null;
+      let phase = 'request-construction', requestAttempted = false, pendingFailure = null;
+      let responseFormat = null;
+      const fail = (code, message, data = null) => {
+        pendingFailure = failure(operation, id, code, message, status, data, undefined, {
+          phase, requestAttempted, context: { requestTimeoutMs: timeoutMs, maxResponseBytes, responseFormat },
+        });
+        return pendingFailure;
+      };
       try {
         const { url, body } = buildRequest(operation, args);
+        phase = 'session';
         const jar = await loadSession(sessionFile);
         const cookies = await jar.getCookies(url.href);
         if (!cookies.length) throw new LocalError('SESSION_EXPIRED', 'No applicable unexpired cookies remain. Run npm run login, then try again.');
@@ -165,6 +202,7 @@ export function createClient({
         timer = setTimeout(() => controller.abort(), timeoutMs);
         let response;
         try {
+          phase = 'http-request'; requestAttempted = true;
           response = await fetchImpl(url.href, {
             method: operation.method, headers, body, redirect: 'manual', signal: controller.signal,
           });
@@ -173,6 +211,8 @@ export function createClient({
           throw new LocalError('NETWORK_ERROR', 'The upstream request failed. Check connectivity; verify remote state before manually repeating a write.');
         }
         status = response.status;
+        phase = 'response';
+        retryAfter = response.headers.get('retry-after');
         if (status >= 300 && status < 400) {
           await response.body?.cancel().catch(() => {});
           throw new LocalError('REDIRECT_BLOCKED', 'The upstream returned a redirect. It was not followed and no cookies were sent to its target. Run npm run status or refresh login before trying again.');
@@ -198,32 +238,48 @@ export function createClient({
           throw new LocalError('RESPONSE_READ_FAILED', 'The upstream response could not be read. Verify remote state before manually repeating a write.');
         }
         const contentType = response.headers.get('content-type') ?? '';
-        if (!/\bapplication\/(?:[a-z0-9.+-]+\+)?json\b/i.test(contentType)) {
-          throw new LocalError('UPSTREAM_NON_JSON', 'The upstream did not return JSON. Run npm run status, check service availability, or refresh login. The response body is not exposed.');
+        responseFormat = /\bapplication\/(?:[a-z0-9.+-]+\+)?json\b/i.test(contentType) ? 'json' : 'non-json';
+        if (responseFormat !== 'json') {
+          if (status === 429) {
+            throw new LocalError('UPSTREAM_RATE_LIMITED', 'The upstream rate-limited this call. Shared cooldown applies even without JSON; no automatic retry was performed.');
+          }
+          throw new LocalError('UPSTREAM_NON_JSON', 'The upstream did not return JSON. Check service availability; a Retry-After cooldown may apply. The response body is not exposed.');
         }
         let parsed;
         try { parsed = JSON.parse(text); } catch {
           throw new LocalError('UPSTREAM_INVALID_JSON', 'The upstream returned invalid JSON. Check service availability; verify state before repeating a write.');
         }
+        collectResponseSecrets(parsed, secrets);
         const data = redact(parsed, secrets);
         if (!response.ok) {
           if (status === 401 || status === 403) {
-            return failure(operation, id, 'AUTHENTICATION_REQUIRED', 'The upstream rejected authentication or permission. Run npm run login, then npm run status; check access to the requested object.', status, data);
+            return fail('AUTHENTICATION_REQUIRED', status === 403
+              ? 'HTTP403: Clubhouse denied access or account role for this object. Check visibility and permissions first; a fresh login does not grant access.'
+              : 'HTTP401: Clubhouse rejected the protected session. Verify local session status and refresh authentication locally when expired.', data);
           }
-          return failure(operation, id, status === 429 ? 'UPSTREAM_RATE_LIMITED' : 'UPSTREAM_HTTP_ERROR',
-            status === 429 ? 'The upstream rate-limited this call. Wait before retrying manually; no automatic retry was performed.' : 'The upstream rejected this call. Inspect the untrusted response data and correct the request; verify remote state before repeating a write.', status, data);
+          return fail(status === 429 ? 'UPSTREAM_RATE_LIMITED' : 'UPSTREAM_HTTP_ERROR',
+            status === 429 ? 'HTTP429: Clubhouse rate-limited this call. The shared cooldown is persisted; inspect retryAfterMs before any manual attempt.' : 'Clubhouse rejected this HTTP call. Inspect httpStatus and untrusted redacted server data; verify remote state before repeating a mutation.', data);
         }
         if (parsed && typeof parsed === 'object' && parsed.success === false) {
-          return failure(operation, id, 'UPSTREAM_BUSINESS_ERROR',
-            'The upstream explicitly reported success:false. Inspect the untrusted response data; do not report the action as completed or automatically repeat a write.', status, data);
+          return fail('UPSTREAM_BUSINESS_ERROR',
+            'HTTP succeeded but Clubhouse returned success:false. The requested action is not confirmed; inspect the untrusted redacted error_message and recovery steps.', data);
+        }
+        if (onPrivateResult && ['join_channel', 'become_speaker'].includes(id)) {
+          await onPrivateResult(id, parsed);
         }
         return { ok: true, status, data, error: null, evidence: evidence(operation, id) };
       } catch (error) {
-        if (error instanceof LocalError) return failure(operation, id, error.code, error.message, status);
-        return failure(operation, id, 'CLIENT_ERROR', 'The local client could not complete the request. Validate the specification and refresh local login; verify remote state before repeating a write.', status);
+        if (error instanceof LocalError) return fail(error.code, error.message);
+        return fail('CLIENT_ERROR', 'The local client could not complete this operation. Private exception text is withheld; inspect phase, requestAttempted and recovery steps before acting.');
       } finally {
         clearTimeout(timer);
-        state.busy = false;
+        const persisted = await admission.lease.finish({ status, retryAfter });
+        if (!persisted.ok) {
+          phase = 'policy-persistence';
+          return fail('RATE_POLICY_INVALID',
+            'The shared request outcome could not be safely persisted. Inspect requestAttempted and mutationMayHaveCompleted; stop and repair policy storage. Do not repeat a mutation blindly.');
+        }
+        if (pendingFailure && Number.isSafeInteger(persisted.retryAfterMs)) pendingFailure.error.details.retryAfterMs = persisted.retryAfterMs;
       }
     },
   };

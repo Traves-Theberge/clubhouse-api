@@ -1,0 +1,96 @@
+import { createHash } from 'node:crypto';
+import { mkdir, open, realpath } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { AUDIO_POLICY_FILE, MAX_AUDIO_BYTES, AudioPolicyError, detectAudioMime, loadAudioPolicy, saveAudioPolicy } from './audio-policy.mjs';
+import { acquireLocalLease } from './rate-limit.mjs';
+import { actionableError } from './errors.mjs';
+
+let phase = 'arguments', policyWriteAttempted = false;
+class AudioCliError extends AudioPolicyError {
+  constructor(message, failurePhase = phase) { super('AUDIO_CLI_FAILED', message); this.phase = failurePhase; }
+}
+
+const usage = 'Authorize: npm run audio:authorize -- --channel ROOM_ID --private-room-confirmed --receive [--agent-audio] [--microphone] [--file ABSOLUTE_AUDIO_FILE] [--minutes 15]\nRevoke: npm run audio:revoke -- --channel ROOM_ID (or --all)\nConfirm private visibility in the official app before authorization. Receive approval also authorizes joining and 45-second presence heartbeats. No command captures audio or contacts Clubhouse.';
+async function main() {
+  const [command, ...tokens] = process.argv.slice(2);
+  const values = new Map();
+  const boolean = new Set(['--private-room-confirmed', '--receive', '--agent-audio', '--microphone', '--all']);
+  const valued = new Set(['--channel', '--file', '--minutes']);
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (values.has(token)) throw new AudioCliError('Each flag may occur only once. Remove duplicate flags.');
+    if (!boolean.has(token) && !valued.has(token)) throw new AudioCliError('Unsupported flag. Use only the flags shown in the command usage.');
+    if (boolean.has(token)) values.set(token, true);
+    else {
+      const value = tokens[++index];
+      if (!value || value.startsWith('--')) throw new AudioCliError(`${token} requires one value, not another flag.`);
+      values.set(token, value);
+    }
+  }
+  if (!['authorize', 'revoke'].includes(command)) throw new AudioCliError('Unknown command.');
+  const channel = values.get('--channel');
+  if (channel !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(channel)) throw new AudioCliError('Room IDs must contain 1–128 letters, digits, underscores or hyphens. Use the actual room identifier, not its title or a URL.');
+  if (command === 'authorize' && (!channel || !values.has('--private-room-confirmed') || !values.has('--receive') || values.has('--all'))) throw new AudioCliError('Authorization requires --channel, --private-room-confirmed and --receive; --all is only valid for revoke. Confirm private visibility in the official app first.');
+  if (command === 'revoke' && ((!channel && !values.has('--all')) || (channel && values.has('--all')) || [...values.keys()].some((key) => !['--channel', '--all'].includes(key)))) throw new AudioCliError('Revoke one room or all rooms.');
+  const minutes = Number(values.get('--minutes') ?? 15);
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60) throw new AudioCliError('Approval duration must be 1–60 minutes.');
+  phase = 'policy-ownership';
+  await mkdir(dirname(AUDIO_POLICY_FILE), { recursive: true, mode: 0o700 });
+  const owned = await acquireLocalLease({ lockDir: `${AUDIO_POLICY_FILE}.lock` });
+  if (!owned.ok) throw new AudioCliError('Audio policy is busy or invalid. Stop concurrent approval commands and repair its local ownership state.');
+  try {
+    phase = 'policy-read';
+    const policy = await loadAudioPolicy();
+    if (command === 'revoke') {
+      policy.grants = values.has('--all') ? [] : policy.grants.filter((grant) => grant.channel !== channel);
+    } else {
+      const fileIds = [];
+      if (values.has('--file')) {
+        phase = 'file-approval';
+        const path = await realpath(values.get('--file'));
+        const handle = await open(path, 'r');
+        let bytes;
+        try {
+          const metadata = await handle.stat();
+          if (!metadata.isFile() || metadata.size < 12 || metadata.size > MAX_AUDIO_BYTES) throw new AudioCliError('Audio must be a regular file of at most 8 MiB.');
+          bytes = Buffer.alloc(metadata.size);
+          let count = 0;
+          while (count < bytes.length) {
+            const next = await handle.read(bytes, count, bytes.length - count, count);
+            if (!next.bytesRead) break;
+            count += next.bytesRead;
+          }
+          if (count !== bytes.length || (await handle.stat()).size !== bytes.length) throw new AudioCliError('Audio changed during approval.');
+        } finally { await handle.close(); }
+        const sha256 = createHash('sha256').update(bytes).digest('hex');
+        const id = `file-${sha256.slice(0, 24)}`;
+        const file = { id, path, mimeType: detectAudioMime(bytes), sha256 };
+        policy.files = [...policy.files.filter((entry) => entry.id !== id), file];
+        fileIds.push(id);
+      }
+      const expiresAt = Date.now() + minutes * 60000;
+      policy.grants = [...policy.grants.filter((grant) => grant.channel !== channel), { channel, expiresAt, privateOnly: true, receive: true, microphone: values.has('--microphone'), agentAudio: values.has('--agent-audio'), fileIds }];
+    }
+    const referenced = new Set(policy.grants.flatMap((grant) => grant.fileIds));
+    policy.files = policy.files.filter((file) => referenced.has(file.id));
+    if (policy.grants.length > 32 || policy.files.length > 32) throw new AudioCliError('At most 32 grants/files are supported. Revoke unused grants first.');
+    phase = 'policy-write'; policyWriteAttempted = true;
+    await saveAudioPolicy(policy);
+    process.stdout.write(`${JSON.stringify({ action: command, channel: channel ?? null, grants: policy.grants.map(({ channel, expiresAt, microphone, agentAudio, fileIds }) => ({ channel, expiresAt, microphone, agentAudio, fileIds })) }, null, 2)}\n`);
+  } finally {
+    const released = await owned.lease.release();
+    if (!released.ok) throw new AudioCliError('Audio policy ownership could not be released safely. The approval file may already have changed; stop concurrent commands and inspect its ownership record.', 'policy-ownership-release');
+  }
+}
+main().catch((error) => {
+  const known = error instanceof AudioPolicyError;
+  const code = known ? error.code : 'AUDIO_CLI_STORAGE_ERROR';
+  const filesystemCode = ['ENOENT', 'EACCES', 'EPERM', 'ENOSPC', 'EBUSY'].includes(error?.code) ? error.code : null;
+  const message = known ? error.message : 'Local audio policy/file access failed. Inspect the sanitized filesystem code and phase; private exception text and file paths are withheld.';
+  process.stderr.write(`${JSON.stringify({ ok: false, error: actionableError(code, message, {
+    operationId: ['authorize', 'revoke'].includes(process.argv[2]) ? `audio:${process.argv[2]}` : 'audio:unknown',
+    phase: error.phase ?? phase,
+    context: { operatorOnly: true, policyWriteAttempted, localPolicyMayHaveChanged: policyWriteAttempted, filesystemCode, grantMaximumMinutes: 60 },
+  }) })}\n${usage}\n`);
+  process.exitCode = 1;
+});

@@ -1,6 +1,7 @@
 import { chromium } from 'playwright';
-import { BASE_URL, WEB_VERSION, compileContract, loadSpecification } from './contract.mjs';
+import { BASE_URL, compileContract, loadSpecification } from './contract.mjs';
 import { LocalError, browserCookiesToJar, resolveSessionFile, saveSession } from './session.mjs';
+import { verifyBrowserIdentity } from './login-verification.mjs';
 
 export const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -168,7 +169,7 @@ function observeAuthExchange(context, deadline) {
   };
 }
 
-export async function login({ sessionFile = resolveSessionFile(), timeoutMs = LOGIN_TIMEOUT_MS, notify = () => {} } = {}) {
+export async function login({ sessionFile = resolveSessionFile(), timeoutMs = LOGIN_TIMEOUT_MS, notify = () => {}, rateLimiter } = {}) {
   if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) throw new Error('Login timeout must be a positive integer.');
   const deadline = Date.now() + timeoutMs;
   let browser;
@@ -197,46 +198,26 @@ export async function login({ sessionFile = resolveSessionFile(), timeoutMs = LO
         && cookieApplies(cookie, new URL(`${BASE_URL}/web_api/me`), Date.now()));
       if (csrf && cookies.some((cookie) => cookie.name === 'sessionid' && cookie.secure && cookie.httpOnly
         && cookieApplies(cookie, new URL(`${BASE_URL}/web_api/me`), Date.now()))) {
-        let response;
         let verifiedJar;
         try {
-          // BrowserContext.request shares and updates this browser's cookie storage.
-          response = await context.request.post(`${BASE_URL}/web_api/me`, {
-            data: {},
-            headers: {
-              Accept: 'application/json',
-              'X-CSRFToken': csrf.value,
-              'CH-Web-Version': WEB_VERSION,
-              'CH-Web-AppVersion': WEB_VERSION,
-              Origin: BASE_URL,
-              Referer: `${BASE_URL}/`,
-            },
-            maxRedirects: 0,
-            timeout: Math.min(5_000, Math.max(1, deadline - Date.now())),
-          });
-          const contentType = response.headers()['content-type'] ?? '';
-          if (response.ok() && /\bapplication\/(?:[a-z0-9.+-]+\+)?json\b/i.test(contentType)) {
-            const identity = await beforeDeadline(response.json(), deadline);
-            const credentials = authenticatedSessionCookies(identity, await context.cookies(`${BASE_URL}/web_api/me`));
-            if (!credentials) throw new Error('Protected identity or credential context was not confirmed.');
-            await exchange.settle();
-            if (!exchange.verified()) throw new Error('Phone verification completion was not confirmed.');
-            const operations = compileContract(await loadSpecification());
-            const urls = [...operations.values()].map(({ path }) => `${BASE_URL}${path.replace(/\{[^}]+\}/g, 'cookie-scope-probe')}`);
-            const jar = await browserCookiesToJar(credentials, [`${BASE_URL}/`, ...urls]);
-            const savedCookies = await jar.getCookies(`${BASE_URL}/web_api/me`);
-            if (!savedCookies.some((cookie) => cookie.key === 'sessionid' && cookie.secure && cookie.httpOnly)
-              || !savedCookies.some((cookie) => cookie.key === 'csrftoken')) {
-              throw new LocalError('LOGIN_NOT_AUTHENTICATED', 'The browser did not provide applicable sessionid and CSRF cookies after the authentication check. No session was exported.');
-            }
-            if (Date.now() >= deadline) throw new LocalError('LOGIN_TIMEOUT', 'The bounded login window expired before session export. No session was exported.');
-            verifiedJar = jar;
+          const identity = await verifyBrowserIdentity(context, { csrf: csrf.value, deadline, rateLimiter });
+          const credentials = authenticatedSessionCookies(identity, await context.cookies(`${BASE_URL}/web_api/me`));
+          if (!credentials) throw new LocalError('LOGIN_NOT_AUTHENTICATED', 'Protected identity or credential context was not confirmed. No automatic verification retry or session export occurred.');
+          await exchange.settle();
+          if (!exchange.verified()) throw new LocalError('LOGIN_NOT_AUTHENTICATED', 'Phone verification completion was not confirmed. No session was exported.');
+          const operations = compileContract(await loadSpecification());
+          const urls = [...operations.values()].map(({ path }) => `${BASE_URL}${path.replace(/\{[^}]+\}/g, 'cookie-scope-probe')}`);
+          const jar = await browserCookiesToJar(credentials, [`${BASE_URL}/`, ...urls]);
+          const savedCookies = await jar.getCookies(`${BASE_URL}/web_api/me`);
+          if (!savedCookies.some((cookie) => cookie.key === 'sessionid' && cookie.secure && cookie.httpOnly)
+            || !savedCookies.some((cookie) => cookie.key === 'csrftoken')) {
+            throw new LocalError('LOGIN_NOT_AUTHENTICATED', 'The browser did not provide applicable sessionid and CSRF cookies after the authentication check. No session was exported.');
           }
+          if (Date.now() >= deadline) throw new LocalError('LOGIN_TIMEOUT', 'The bounded login window expired before session export. No session was exported.');
+          verifiedJar = jar;
         } catch (error) {
           if (error instanceof LocalError) throw error;
-          // Normal unauthenticated/network responses while a human signs in are not authentication proof.
-        } finally {
-          await response?.dispose().catch(() => {});
+          throw new LocalError('LOGIN_VERIFICATION_FAILED', 'The login context could not be verified. No automatic retry or session export occurred.');
         }
         if (verifiedJar) {
           await exchange.settle();

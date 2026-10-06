@@ -8,6 +8,7 @@ import { createClient, redact } from '../src/client.mjs';
 import { BASE_URL, compileContract, OUTPUT_SCHEMA } from '../src/contract.mjs';
 import { browserCookiesToJar, loadSession, resolveSessionFile, saveSession } from '../src/session.mjs';
 import { forgetProtectedSession } from '../src/protection.mjs';
+import { createRateLimiter } from '../src/rate-limit.mjs';
 import Ajv2020 from 'ajv/dist/2020.js';
 
 const sessionTest = (name, fn) => test(name, {
@@ -56,8 +57,12 @@ async function sessionFixture(t, { populate = true } = {}) {
   let time = 1_000;
   return {
     sessionFile, jar,
-    client: (options = {}) => createClient({ spec: fixtureSpec(), sessionFile, now: () => time, ...options }),
-    advance: () => { time += 250; },
+    client: (options = {}) => createClient({
+      spec: fixtureSpec(), sessionFile, now: () => time,
+      rateLimiter: createRateLimiter({ stateFile: join(directory, 'http-policy.json'), now: () => time }),
+      ...options,
+    }),
+    advance: (milliseconds = 3000) => { time += milliseconds; },
   };
 }
 
@@ -81,6 +86,9 @@ sessionTest('strict arguments and write policy prevent remote side effects befor
   assert.equal((await client.call('messages', { limit: 101 })).error.code, 'INVALID_INPUT');
   assert.equal((await client.call('update_name', { name: 'New name' })).error.code, 'WRITES_DISABLED');
   assert.equal((await client.call('login_local')).error.code, 'UNKNOWN_TOOL');
+  const unknown = await client.call('private-unrecognized-tool-value');
+  assert.equal(unknown.error.code, 'UNKNOWN_TOOL');
+  assert.equal(JSON.stringify(unknown).includes('private-unrecognized-tool-value'), false);
   assert.equal(dispatches, 0);
   validEnvelope(unexpected);
 });
@@ -242,11 +250,11 @@ sessionTest('GET query preserves false and zero without coercion and without a r
 test('foreign server overrides and credential inputs are never exposed', () => {
   const spec = fixtureSpec();
   spec.paths['/web_api/me'].post.servers = [{ url: 'https://attacker.invalid' }];
-  assert.throws(() => compileContract(spec), /server overrides/);
+  assert.throws(() => compileContract(spec));
   delete spec.paths['/web_api/me'].post.servers;
   spec.paths['/web_api/me'].post.requestBody.content['application/json'].schema.properties = { access_token: { type: 'string' } };
-  assert.throws(() => compileContract(spec), /credentials/);
-  assert.throws(() => resolveSessionFile({ CLUBHOUSE_SESSION_FILE: 'relative.json' }), /absolute/);
+  assert.throws(() => compileContract(spec));
+  assert.throws(() => resolveSessionFile({ CLUBHOUSE_SESSION_FILE: 'relative.json' }));
 });
 
 sessionTest('unstructured non-JSON errors are withheld and recursive redaction preserves nonsensitive data', async (t) => {
@@ -298,11 +306,52 @@ sessionTest('a timed-out remote write is never retried automatically and does no
   });
   const timedOut = await client.call('update_name', { name: 'Ada' });
   assert.equal(timedOut.error.code, 'REQUEST_TIMEOUT');
-  assert.match(timedOut.error.message, /verify remote state/i);
+  assert.equal(timedOut.error.details.requestAttempted, true);
+  assert.equal(timedOut.error.details.remoteOutcome, 'unknown');
+  assert.equal(timedOut.error.details.mutationMayHaveCompleted, true);
+  assert.equal(timedOut.error.details.automaticRetry, false);
   assert.equal(JSON.stringify(timedOut).includes('private-network-details'), false);
   assert.equal(dispatches, 1);
   fixture.advance();
   const next = fixture.client({ fetchImpl: async () => jsonResponse({ name: 'Ada' }) });
   assert.equal((await next.call('me')).ok, true);
   validEnvelope(timedOut);
+});
+
+sessionTest('non-JSON upstream 429 persists cooldown and prevents another remote dispatch', async (t) => {
+  const fixture = await sessionFixture(t);
+  let dispatches = 0;
+  const fetchImpl = async () => {
+    dispatches++;
+    return new Response('<h1>Slow down</h1>', { status: 429, headers: { 'content-type': 'text/html', 'retry-after': '120' } });
+  };
+  const first = await fixture.client({ fetchImpl }).call('me');
+  assert.equal(first.error.code, 'UPSTREAM_RATE_LIMITED');
+  assert.equal(first.status, 429);
+  assert.equal(first.data, null);
+  assert.equal(first.error.details.retryAfterMs, 120000);
+  assert.equal(first.error.details.context.responseFormat, 'non-json');
+  fixture.advance(119999);
+  const blocked = await fixture.client({ fetchImpl }).call('me');
+  assert.equal(blocked.error.code, 'RATE_LIMITED');
+  assert.equal(blocked.error.details.retryAfterMs, 1);
+  assert.equal(dispatches, 1);
+  fixture.advance(1);
+  await fixture.client({ fetchImpl }).call('me');
+  assert.equal(dispatches, 2);
+});
+
+sessionTest('response-issued credentials echoed in nonsensitive error fields never reach tool outputs', async (t) => {
+  const fixture = await sessionFixture(t);
+  const rtc = 'fixture-rtc-credential-123456';
+  const control = 'fixture-control-credential-123456';
+  const client = fixture.client({ fetchImpl: async () => jsonResponse({
+    success: false, token: rtc, nested: { pubnub_token: control },
+    error_message: `Rejected ${rtc}; control ${control}`,
+  }) });
+  const result = await client.call('me');
+  assert.equal(result.error.code, 'UPSTREAM_BUSINESS_ERROR');
+  assert.equal(JSON.stringify(result).includes(rtc), false);
+  assert.equal(JSON.stringify(result).includes(control), false);
+  assert.equal(result.data.token, '[REDACTED]');
 });

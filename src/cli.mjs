@@ -2,6 +2,7 @@ import { pathToFileURL } from 'node:url';
 import { loadSpecification, compileContract } from './contract.mjs';
 import { createClient } from './client.mjs';
 import { LocalError } from './session.mjs';
+import { actionableError } from './errors.mjs';
 
 export async function status(options = {}) {
   const spec = options.spec ?? await loadSpecification();
@@ -31,7 +32,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   runCli(process.argv[2]).catch((error) => {
     const code = error instanceof LocalError ? error.code : 'CLI_FAILED';
     const message = error instanceof LocalError ? error.message : 'The local command failed. Run npm run validate and check the local session configuration.';
-    process.stderr.write(`${JSON.stringify({ ok: false, error: { code, message } })}\n`);
+    process.stderr.write(`${JSON.stringify({ ok: false, error: actionableError(code, message, {
+      operationId: process.argv[2] === 'login' ? 'login' : 'status', phase: 'local-command',
+      ...(error instanceof LocalError && error.details ? error.details : {}),
+    }) })}\n`);
     process.exitCode = 1;
   });
 }

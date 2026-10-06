@@ -2,8 +2,12 @@
   "name": "clubhouse-ai",
   "version": "1.0.0",
   "private": true,
-  "description": "Unofficial local-only Clubhouse OpenAPI and stdio MCP service",
+  "description": "Unofficial Clubhouse API, direct agent audio core and optional stdio MCP adapter",
   "type": "module",
+  "exports": {
+    "./api": "./src/client.mjs",
+    "./audio": "./src/audio-service.mjs"
+  },
   "engines": {
     "node": ">=22"
   },
@@ -12,14 +16,19 @@
     "docs": "node src/docs.mjs",
     "login": "node src/cli.mjs login",
     "status": "node src/cli.mjs status",
+    "audio:authorize": "node src/audio-cli.mjs authorize",
+    "audio:revoke": "node src/audio-cli.mjs revoke",
+    "transcription:setup": "node src/transcription/setup.mjs",
     "validate": "node scripts/validate.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.20.0",
     "@napi-rs/keyring": "^2.1.0",
+    "agora-rtc-sdk-ng": "4.24.1",
     "ajv": "^8.17.1",
     "playwright": "^1.55.0",
+    "pubnub": "13.0.3",
     "swagger-ui-dist": "^5.33.1",
     "tough-cookie": "^6.0.0"
   },
