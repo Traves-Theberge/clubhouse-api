@@ -1,5 +1,6 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { createClient, type ClientOptions } from './client.js';
 import { compileContract, loadSpecification } from './contract.js';
 import { createAudioRuntime, type AudioRuntimeOptions, type AudioMediaState, type ConnectionInput } from './audio-runtime.js';
@@ -14,6 +15,9 @@ export type AudioSource = 'agent' | 'file' | 'microphone';
 export interface AgentAudioInput { bytes: Uint8Array; mimeType: string; maxDurationMs: number }
 export interface FileAudioInput { fileId: string; maxDurationMs: number }
 export interface MicrophoneAudioInput { maxDurationMs: number }
+export interface AgentStreamInput { sampleRate: number; maxDurationMs: number; idleMs?: number }
+export interface AgentStreamWriteInput { pcm: Uint8Array }
+export interface AgentStreamWriteState { bufferedMs: number }
 export interface ReceiveInput { transcribe?: boolean; chunkDurationMs?: number }
 export type ReceiveEvent =
   | { type: 'audio'; pcm: Buffer; format: 'pcm16'; sampleRate: 16000; channels: 1; startMs: number; durationMs: number }
@@ -38,6 +42,9 @@ export interface AudioServiceRuntime {
   publishAgent(input: AgentAudioInput): Promise<unknown>;
   publishFile(input: AgentAudioInput): Promise<unknown>;
   publishMicrophone(input: MicrophoneAudioInput): Promise<unknown>;
+  // Optional so an application-supplied runtime without streaming fails closed instead of failing to compile.
+  publishAgentStream?(input: AgentStreamInput): Promise<unknown>;
+  writeAgentAudio?(input: AgentStreamWriteInput): Promise<unknown>;
   stopPublishing(): Promise<unknown>;
   disconnect(): Promise<unknown>;
 }
@@ -61,12 +68,16 @@ export interface AudioService {
   publishAgent(args: AgentAudioInput): Promise<ApiEnvelope<AudioServiceState>>;
   publishFile(args: FileAudioInput): Promise<ApiEnvelope<AudioServiceState>>;
   publishMicrophone(args: MicrophoneAudioInput): Promise<ApiEnvelope<AudioServiceState>>;
+  publishAgentStream(args: AgentStreamInput): Promise<ApiEnvelope<AudioServiceState>>;
+  writeAgentAudio(args: AgentStreamWriteInput): Promise<ApiEnvelope<AgentStreamWriteState>>;
   stopPublishing(): Promise<ApiEnvelope<AudioServiceState>>;
   disconnect(): Promise<ApiEnvelope<DisconnectedAudioState>>;
   close(): Promise<ApiEnvelope<DisconnectedAudioState>>;
 }
 
 const MAX_RECEIVE_BYTES = 160000;
+const MAX_STREAM_DURATION_MS = 300000;
+const MAX_STREAM_WRITE_BYTES = 480000;
 const MAX_RECEIVE_EVENTS = 128;
 const MIME_TYPES: Record<string, true> = { 'audio/wav': true, 'audio/mpeg': true, 'audio/ogg': true, 'audio/webm': true, 'audio/mp4': true };
 const closedObject = (value: unknown, fields: readonly string[]): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every((field) => fields.includes(field));
@@ -80,7 +91,7 @@ export async function createAudioService({
   audioLockDir = join(homedir(), '.clubhouse-ai', 'audio-connection.lock'),
   now = Date.now,
   createRuntime = createAudioRuntime,
-  createApiClient = createClient,
+  createApiClient,
   createTranscriber = createLocalTranscriber,
   ...clientOptions
 }: AudioServiceOptions = {}): Promise<AudioService> {
@@ -88,19 +99,29 @@ export async function createAudioService({
   let transcriber: LocalTranscriber | null = null, transcriberPromise: Promise<LocalTranscriber> | null = null;
   let membership: AudioServiceState['membership'] = 'none', remoteLeaveConfirmed = true, epoch = 0, publishingEpoch = 0;
   let connecting = false, stopping: Promise<DisconnectedAudioState> | null = null;
+  let localShutdownConfirmed = true;
   let monitor: NodeJS.Timeout | undefined, heartbeat: NodeJS.Timeout | undefined, closed = false;
   let publishingFile: Pick<ApprovedAudioFile, 'id' | 'sha256'> | null = null, pendingPublication: AudioSource | null = null;
+  // Identifies the one open agent stream; any stop, revocation or new source invalidates it.
+  let stream: { epoch: number; publishingEpoch: number } | null = null;
   let activeReceiver: { finish(error?: unknown): Promise<void> } | null = null;
   let lastError: string | null = null, lastTransportEvent: string | null = null, leaveFailure: LeaveFailure | null = null, leaveCleanupTried = false;
-  if (createApiClient === createClient && clientOptions.operations === undefined && clientOptions.spec === undefined) {
-    clientOptions.operations = compileContract(await loadSpecification());
-  }
-  const api = createApiClient({ ...clientOptions, now, enableWrites: true, onPrivateResult(id, data) { if (id === 'join_channel') privateJoin = data; } });
+  const nativeApi = !createApiClient || createApiClient === createClient;
+  const apiOptions: ClientOptions = { ...clientOptions, now, enableWrites: true,
+    onPrivateResult(id, data) { if (id === 'join_channel') privateJoin = data; } };
+  const api = createApiClient && createApiClient !== createClient
+    ? createApiClient(apiOptions)
+    : apiOptions.operations !== undefined
+      ? createClient({ ...apiOptions, operations: apiOptions.operations })
+      : apiOptions.spec !== undefined
+        ? createClient({ ...apiOptions, spec: apiOptions.spec })
+        : createClient({ ...apiOptions, operations: compileContract(await loadSpecification()) });
+  let cancelConnectionWait: (() => void) | null = null;
   function takePrivateJoin(): unknown { const joined = privateJoin; privateJoin = null; return joined; }
   const runtime = createRuntime({
     onPermissionRevoked() { publishingEpoch++; publishingFile = null; lastTransportEvent = 'stage-permission-revoked'; },
     onDisconnected({ reason }) {
-      lastTransportEvent = ['control-disconnected', 'browser-closed', 'rtc-disconnected', 'rtc-reconnecting', 'rtc-uid-banned', 'rtc-token-expired', 'receive-failed'].includes(reason) ? reason : 'transport-disconnected';
+      lastTransportEvent = ['control-disconnected', 'browser-closed', 'browser-crashed', 'rtc-disconnected', 'rtc-reconnecting', 'rtc-uid-banned', 'rtc-token-expired', 'rtc-shutdown-failed', 'receive-failed'].includes(reason) ? reason : 'transport-disconnected';
       void disconnectLocal(lastTransportEvent);
     },
   });
@@ -121,14 +142,14 @@ export async function createAudioService({
   function fail(operationId: string, code: string, message: string, options: ActionableErrorOptions = {}) {
     return failure(code, message, {
       operationId, context: { ...state() },
-      mutatesRemote: ['connect', 'disconnect', 'close', 'publishAgent', 'publishFile', 'publishMicrophone'].includes(operationId),
+      mutatesRemote: ['connect', 'disconnect', 'close', 'publishAgent', 'publishFile', 'publishMicrophone', 'publishAgentStream', 'writeAgentAudio'].includes(operationId),
       ...options,
     });
   }
   function describeError(operationId: string, error: unknown, options: ActionableErrorOptions = {}) {
     const known = error instanceof AudioPolicyError || error instanceof AudioRuntimeError || error instanceof TranscriptionError;
     const diagnostics = error instanceof AudioRuntimeError ? error.diagnostics : undefined;
-    const beforePublishing = diagnostics && typeof diagnostics.phase === 'string' && ['decode-file', 'create-file-track', 'decode-agent', 'create-agent-track', 'open-microphone', 'host-role'].includes(diagnostics.phase);
+    const beforePublishing = diagnostics && typeof diagnostics.phase === 'string' && ['decode-file', 'create-file-track', 'decode-agent', 'create-agent-track', 'create-agent-stream', 'open-microphone', 'host-role'].includes(diagnostics.phase);
     return fail(operationId, known ? error.code : 'AUDIO_RUNTIME_ERROR',
       known ? error.message : 'A private audio runtime exception was withheld. Inspect sanitized state and recovery steps; no automatic retry occurred.',
       { ...options, runtimeDiagnostics: diagnostics,
@@ -150,7 +171,7 @@ export async function createAudioService({
   async function cancelRecognition() {
     try {
       if (transcriberPromise) await (await transcriberPromise).cancel();
-    } catch { lastError = 'TRANSCRIPTION_WORKER_FAILED'; }
+    } catch (error) { lastError = error instanceof TranscriptionError ? error.code : 'TRANSCRIPTION_WORKER_FAILED'; }
   }
   async function release() {
     if (!lease || connecting) return;
@@ -161,14 +182,17 @@ export async function createAudioService({
   function clearTimers() { clearInterval(monitor); clearInterval(heartbeat); monitor = undefined; heartbeat = undefined; }
   async function disconnectLocal(reason = 'operator-disconnected'): Promise<DisconnectedAudioState> {
     epoch++; publishingEpoch++; publishingFile = null; clearTimers();
+    cancelConnectionWait?.();
     const receivingCleanup = activeReceiver?.finish(new AudioPolicyError('AUDIO_CANCELLED', 'Receiving was cancelled by disconnect or grant revocation; queued audio and text were withheld.'));
     if (stopping) return stopping;
     stopping = (async () => {
       await Promise.all([
-        runtime.disconnect().catch(() => { lastError = 'AUDIO_DISCONNECT_FAILED'; }),
+        runtime.disconnect().then(() => {
+          localShutdownConfirmed = !runtime.state().publishing && !runtime.state().connected;
+        }).catch(() => { localShutdownConfirmed = false; lastError = 'AUDIO_DISCONNECT_FAILED'; }),
         receivingCleanup ?? cancelRecognition(),
       ]);
-      const localAudioStopped = !runtime.state().publishing && !runtime.state().connected;
+      const localAudioStopped = localShutdownConfirmed && !runtime.state().publishing && !runtime.state().connected;
       if (channel && !connecting && (!leaveCleanupTried || reason === 'operator-disconnected')) {
         leaveCleanupTried = true;
         const result = await api.call('leave_channel', { channel });
@@ -242,7 +266,7 @@ export async function createAudioService({
   async function connect(args: unknown): Promise<ApiEnvelope<AudioServiceState>> {
     if (!closedObject(args, ['channel']) || typeof args.channel !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(args.channel)) return invalidInput('connect');
     if (closed) return fail('connect', 'AUDIO_CANCELLED', 'This audio service has been closed.');
-    if (connecting || stopping || channel || runtime.state().connected || runtime.state().publishing) return fail('connect', 'AUDIO_BUSY', 'Disconnect existing or unconfirmed room membership and local media before connecting again.');
+    if (connecting || stopping || lease || channel || runtime.state().connected || runtime.state().publishing) return fail('connect', 'AUDIO_BUSY', 'Disconnect existing or unconfirmed room membership and local media before connecting again.');
     connecting = true;
     const target = args.channel, ticket = ++epoch;
     let joinAttempted = false, phase = 'operator-authorization', observedVisibilityType = 'unobserved';
@@ -254,6 +278,20 @@ export async function createAudioService({
       if (!me.ok) return { ...me, data: null };
       const userId = record(me.data) && record(me.data.user_profile) ? me.data.user_profile.user_id : undefined;
       if (typeof userId !== 'number' || !Number.isSafeInteger(userId) || userId < 1 || userId > 4294967295) throw new AudioPolicyError('IDENTITY_REQUIRED', 'The fresh authenticated me response did not provide a valid numeric user identity.');
+      if (nativeApi) {
+        phase = 'join-spacing';
+        // Pace the first join attempt after identity completion, not a denied request retry.
+        // Completion is after native admission/dispatch, so this also covers admission I/O time.
+        const deadline = performance.now() + 3000;
+        while (ticket === epoch && performance.now() < deadline) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(done, Math.ceil(deadline - performance.now()));
+            function done() { clearTimeout(timer); cancelConnectionWait = null; resolve(); }
+            cancelConnectionWait = done;
+          });
+        }
+        if (ticket !== epoch || closed) throw new AudioPolicyError('AUDIO_CANCELLED', 'The connection was cancelled before joining.');
+      }
       requireAudioGrant(await policy(), target, 'receive', now);
       phase = 'audio-ownership';
       const owned = await acquireLocalLease({ lockDir: audioLockDir });
@@ -280,6 +318,7 @@ export async function createAudioService({
       if (!record(joined) || joined.is_private !== true || joined.is_public_room === true || visibilityType !== 'dm' || joined.channel !== target) throw new AudioPolicyError('PRIVATE_ROOM_UNVERIFIED', 'The exact approved room must report privacy_settings.type="dm", is_private=true and no public-room assertion. Broader or missing visibility metadata is not accepted.');
       if (typeof joined.token !== 'string' || !joined.token || typeof joined.pubnub_token !== 'string' || !joined.pubnub_token || !Array.isArray(joined.users) || joined.users.length > 1000 || !(joined.users as unknown[]).some((user) => record(user) && user.user_id === userId)) throw new AudioPolicyError('AUDIO_JOIN_CONTRACT_UNKNOWN', 'The authenticated join did not provide the verified RTC/control contract and current identity. No audio is started.');
       phase = 'rtc-connection';
+      localShutdownConfirmed = false;
       await runtime.connect({ channel: target, userId, rtcToken: joined.token, pubnubToken: joined.pubnub_token, initialUsers: joined.users as unknown[] });
       if (ticket !== epoch) throw new AudioPolicyError('AUDIO_CANCELLED', 'The connection was cancelled; no audio is started.');
       requireAudioGrant(await policy(), target, 'receive', now);
@@ -294,7 +333,7 @@ export async function createAudioService({
       });
     } finally {
       privateJoin = null; connecting = false;
-      if (!runtime.state().connected && !runtime.state().publishing) await release();
+      if (localShutdownConfirmed && !runtime.state().connected && !runtime.state().publishing) await release();
     }
   }
   async function status() {
@@ -309,8 +348,8 @@ export async function createAudioService({
     if (!closedObject(args, fields) || !boundedDuration(args.maxDurationMs)
       || (source === 'agent' && (!(args.bytes instanceof Uint8Array) || typeof args.mimeType !== 'string' || MIME_TYPES[args.mimeType] !== true))
       || (source === 'file' && (typeof args.fileId !== 'string' || !/^[a-z0-9-]{1,64}$/.test(args.fileId)))) return invalidInput(operationId);
-    if (pendingPublication) return fail(operationId, 'AUDIO_BUSY', 'Another source publication is still pending.');
-    pendingPublication = source;
+    if (pendingPublication || runtime.state().publishing) return fail(operationId, 'AUDIO_BUSY', 'Another source is publishing or publication is still pending. Stop it explicitly before selecting a new source.');
+    pendingPublication = source; stream = null;
     const ticket = epoch, publishTicket = publishingEpoch;
     const permission: AudioPermission = source === 'file' ? `file:${args.fileId}` : source;
     let requestAttempted = false, phase = 'audio-precondition';
@@ -354,6 +393,63 @@ export async function createAudioService({
       return success(state());
     } catch (error) { return describeError(operationId, error, { phase, requestAttempted }); }
     finally { pendingPublication = null; }
+  }
+  async function publishAgentStream(args: unknown): Promise<ApiEnvelope<AudioServiceState>> {
+    const operationId = 'publishAgentStream';
+    if (!closedObject(args, ['sampleRate', 'maxDurationMs', 'idleMs']) || !boundedDuration(args.maxDurationMs, MAX_STREAM_DURATION_MS)
+      || typeof args.sampleRate !== 'number' || !Number.isInteger(args.sampleRate) || args.sampleRate < 8000 || args.sampleRate > 48000
+      || (args.idleMs !== undefined && (typeof args.idleMs !== 'number' || !Number.isInteger(args.idleMs) || args.idleMs < 250 || args.idleMs > 10000))) return invalidInput(operationId);
+    if (pendingPublication || runtime.state().publishing) return fail(operationId, 'AUDIO_BUSY', 'Another source is publishing or publication is still pending. Stop it explicitly before selecting a new source.');
+    pendingPublication = 'agent'; stream = null;
+    const ticket = epoch, publishTicket = publishingEpoch;
+    let requestAttempted = false, phase = 'audio-precondition';
+    try {
+      await checkGrant('agent'); ensureCurrent(ticket, publishTicket);
+      requireStage();
+      if (!runtime.publishAgentStream || !runtime.writeAgentAudio) throw new AudioRuntimeError('AUDIO_PUBLISH_FAILED', { component: 'agent', phase: 'create-agent-stream', reason: 'not-supported' });
+      publishingFile = null;
+      phase = 'agent-stream-publication'; requestAttempted = true;
+      try {
+        await runtime.publishAgentStream({ sampleRate: args.sampleRate, maxDurationMs: args.maxDurationMs, ...(args.idleMs === undefined ? {} : { idleMs: args.idleMs }) });
+        await checkGrant('agent'); ensureCurrent(ticket, publishTicket); requireStage();
+      } catch (error) {
+        publishingEpoch++;
+        await runtime.stopPublishing();
+        throw error;
+      }
+      stream = { epoch: ticket, publishingEpoch: publishTicket };
+      return success(state());
+    } catch (error) { return describeError(operationId, error, { phase, requestAttempted }); }
+    finally { pendingPublication = null; }
+  }
+  async function writeAgentAudio(args: unknown): Promise<ApiEnvelope<AgentStreamWriteState>> {
+    const operationId = 'writeAgentAudio';
+    if (!closedObject(args, ['pcm']) || !(args.pcm instanceof Uint8Array) || args.pcm.byteLength < 2 || args.pcm.byteLength % 2 || args.pcm.byteLength > MAX_STREAM_WRITE_BYTES) return invalidInput(operationId);
+    const open = stream;
+    // The stream ends on idle, deadline, stop or revocation; a write never reopens it.
+    const ensureOpen = () => {
+      const media = runtime.state();
+      if (!open || open !== stream || open.epoch !== epoch || open.publishingEpoch !== publishingEpoch || !media.publishing || media.source !== 'agent') {
+        throw new AudioPolicyError('AUDIO_STREAM_CLOSED', 'No agent audio stream is open. Start one with publishAgentStream before writing; the audio was not queued.');
+      }
+    };
+    let requestAttempted = false, phase = 'audio-precondition';
+    try {
+      ensureOpen();
+      await checkGrant('agent'); ensureOpen(); requireStage();
+      phase = 'agent-stream-write'; requestAttempted = true;
+      // The caller retains its array; the stream queues an immutable snapshot.
+      const written = await runtime.writeAgentAudio!({ pcm: Uint8Array.from(args.pcm) });
+      if (!record(written) || typeof written.bufferedMs !== 'number' || !Number.isFinite(written.bufferedMs) || written.bufferedMs < 0) throw new AudioRuntimeError('AUDIO_PUBLISH_FAILED');
+      return success({ bufferedMs: written.bufferedMs });
+    } catch (error) {
+      // Lost authorization or stage ends the stream; a full buffer or closed stream does not.
+      if (open && open === stream && (error instanceof AudioPolicyError || error instanceof AudioRuntimeError) && ['AUDIO_NOT_AUTHORIZED', 'AUDIO_POLICY_INVALID', 'AUDIO_PERMISSION_REQUIRED'].includes(error.code)) {
+        publishingEpoch++; stream = null;
+        await runtime.stopPublishing().catch(() => {});
+      }
+      return describeError(operationId, error, { phase, requestAttempted });
+    }
   }
   function receive(args: unknown = {}): ReceiveIterator {
     const valid = closedObject(args, ['transcribe', 'chunkDurationMs'])
@@ -507,6 +603,7 @@ export async function createAudioService({
     try {
       const disconnected = await disconnectLocal(reason);
       if (!disconnected.localAudioStopped) return fail(operationId, 'AUDIO_DISCONNECT_FAILED', 'Local audio shutdown could not be confirmed. Close the isolated audio browser and check the physical microphone.', { phase: 'local-audio-shutdown', context: { ...disconnected } });
+      if (transcriber?.state().stopping) return fail(operationId, 'TRANSCRIPTION_STOP_FAILED', 'The local recognition worker has not confirmed termination. Captured data may remain in that owned worker.', { phase: 'local-transcription-shutdown', context: { ...disconnected } });
       if (!disconnected.remoteLeaveConfirmed) return fail(operationId, 'REMOTE_LEAVE_UNCONFIRMED', 'Local audio stopped, but room leave is unconfirmed. No automatic leave retry occurred.', { phase: 'remote-leave', requestAttempted: leaveFailure?.requestAttempted ?? false, retryAfterMs: leaveFailure?.retryAfterMs });
       return success(disconnected);
     } catch (error) { return describeError(operationId, error, { phase: 'audio-disconnect' }); }
@@ -516,8 +613,9 @@ export async function createAudioService({
     publishAgent: (args) => publish('agent', args),
     publishFile: (args) => publish('file', args),
     publishMicrophone: (args) => publish('microphone', args),
+    publishAgentStream, writeAgentAudio,
     async stopPublishing() {
-      publishingEpoch++; publishingFile = null;
+      publishingEpoch++; publishingFile = null; stream = null;
       try { await runtime.stopPublishing(); return success(state()); }
       catch (error) { return describeError('stopPublishing', error, { phase: 'local-publication-stop' }); }
     },

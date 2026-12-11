@@ -2,7 +2,7 @@
 
 The reusable `src/audio-service.ts` module receives private-room audio and local transcripts, and accepts generated binary media for explicit finite publication. Build with `npm run build`; `clubhouse-ai/audio` resolves the compiled ESM module and TypeScript declarations in `dist/src`. The existing HTTP API is the membership/stage control plane; this direct core is the RTC/media/control-transport plane. MCP exposes only the HTTP layer, never audio. There is no built-in TTS or physical microphone by default; approved files and microphones remain optional explicit operator sources.
 
-The direct `clubhouse-ai/audio` path was exercised with real generated speech: Uint8Array publication → SDK BufferSource → receive AudioWorklet → 37 binary PCM events (125696 bytes) → local faster-whisper 1.2.1/base CPU/int8. It returned “The agent can hear audio and return a transcript.” Stream-relative segment bounds, source inventory, receiving during publication stop, local shutdown and lease release passed. Identity, membership and RTC transport were fixtures; zero Clubhouse requests and no microphone capture. Public-client evidence establishes Agora/PubNub and 45-second presence; authenticated join/stage, private creation and independent peer-received audio remain unverified.
+Historical speech loopbacks exercised Uint8Array publication → real SDK BufferSource → receive AudioWorklet → local faster-whisper 1.2.1/base CPU/int8, returning “The agent can hear audio and return a transcript.” The earlier 37-event/125696-byte run and later compiled 36-event/117770-byte run are separate observations, not interchangeable metrics; see [the evidence ledger](endpoint-testing.md). Identity, membership and RTC transport were fixtures; zero Clubhouse requests and no microphone capture. These runs do not prove authenticated join/stage, private creation or independent peer-received audio.
 
 ## Operator-only local speech setup
 
@@ -15,6 +15,8 @@ npm run transcription:setup -- --python ABSOLUTE_PYTHON_PATH
 Use an absolute path to an installed Python executable. Setup installs an isolated local `faster-whisper` environment and downloads the multilingual **base** model for CPU/int8 inference. Setup is not an MCP tool; the agent cannot create transcription configuration or self-grant installation/download permission. MCP startup never installs speech packages or downloads a model.
 
 Python must be an absolute, canonical, operator-trusted executable whose directory/files are not writable by other principals. Setup refuses unsafe interpreters; install an approved private Python instead of changing unrelated existing permissions. The shared service directory may be read-only to other principals, but cannot be other-writable; recognizer configuration/runtime/model files remain private. Setup reports controlled phases and filesystem codes without exposing paths or installer exceptions.
+
+Discovery/configuration loading checks trusted paths and ancestor replacement permissions before executing Python. Integrity checks hash the configured Python launcher (`runtimeSha256`) and fixed model files, not the entire Python dependency tree, base installation or venv configuration. Keep operator software trusted; these controls do not protect against a compromised saving user. Setup's all-zero model-load check is not voiced decoder proof.
 
 Recognition runs offline on captured PCM, never cloud ASR. Audio stays local to the direct service/application host; onward sharing needs separate authorization. A lazy persistent worker has one in-flight recognition, bounded outputs/timeouts and no queue/retry. Missing setup emits a descriptive error when requested, not fabricated success or an HTTP startup blocker. Explicit transcribe:false requests authorized audio-only receive.
 
@@ -39,45 +41,101 @@ npm run audio:revoke -- --all
 
 `await createAudioService(options)` returns the direct service. The default factory loads the existing HTTP contract itself; an application may supply `operations` or `spec` instead. The core uses the existing API client, not duplicate endpoints. `state()` returns sanitized local state. `status()`, `connect({channel})`, `publishAgent({bytes,mimeType,maxDurationMs})`, `publishFile({fileId,maxDurationMs})`, `publishMicrophone({maxDurationMs})`, `stopPublishing()`, `disconnect()` and `close()` return plain `{ok,status,data,error}` envelopes, not MCP content or `{envelope,audio}` wrappers. `receive({transcribe=true,chunkDurationMs=5000})` returns a single-consumer async iterable.
 
-Illustrative application code, from a module in the repository root (requires prior operator approval and protected login; not a verification script):
+Application example after [installation and protected-session pairing](startup.md#use-the-package-from-a-separate-application). The same import works by self-reference in this checkout or through an installed private package in another ESM application. This is authorized application code, not permission to run a live verification:
 
 ```ts
 import { createAudioService } from 'clubhouse-ai/audio';
 import { once } from 'node:events';
 
-const audio = await createAudioService();
+const audio = await createAudioService({
+  sessionFile: process.env.CLUBHOUSE_SESSION_FILE,
+});
+const stop = new AbortController();
+let cleanup: Promise<Awaited<ReturnType<typeof audio.close>> | null> | undefined;
+function closeOnce() {
+  // Retain and handle the promise now; the finally block also awaits it.
+  return cleanup ??= audio.close().catch(() => {
+    process.exitCode = 1;
+    console.error('AUDIO_CLEANUP_FAILED'); // Never print a raw exception.
+    return null;
+  });
+}
+function requestStop() {
+  stop.abort();
+  closeOnce(); // Cancels pending connect/receive, not just the next delivered event.
+}
+process.on('SIGINT', requestStop);
+process.on('SIGTERM', requestStop);
 try {
   const connected = await audio.connect({ channel: 'OPERATOR_APPROVED_ROOM_ID' });
-  if (!connected.ok) throw new Error(connected.error.code);
-  // Break or return from this loop to cancel this receive iterator cleanly.
-  for await (const event of audio.receive({ transcribe: true, chunkDurationMs: 5000 })) {
-    if (event.type === 'audio') {
-      // Honor sink backpressure; if too slow, the bounded receive stream fails closed.
-      if (!process.stdout.write(event.pcm)) await once(process.stdout, 'drain');
-    } else if (event.type === 'transcript') {
-      console.error(event.startMs, event.text); // Only within the authorized local host.
-    } else if (event.type === 'transcription-gap') {
-      console.warn('Recognition skipped', event.startMs, event.durationMs, event.reason);
-    } else if (event.type === 'error') {
-      console.error(event.error.code); // Never log private/raw SDK exceptions.
+  if (!connected.ok) {
+    process.exitCode = 1;
+    console.error(connected.error.code, connected.error.details.phase);
+  } else if (!stop.signal.aborted) {
+    for await (const event of audio.receive({ transcribe: true, chunkDurationMs: 5000 })) {
+      if (stop.signal.aborted) break;
+      if (event.type === 'audio') {
+        // Binary sink on this authorized host; do not redirect/store/share without consent.
+        if (!process.stdout.write(event.pcm)) {
+          await once(process.stdout, 'drain', { signal: stop.signal });
+        }
+      } else if (event.type === 'transcript') {
+        console.error(event.startMs, event.text);
+      } else if (event.type === 'transcription-gap') {
+        console.warn('Recognition skipped', event.startMs, event.durationMs, event.reason);
+      } else if (event.type === 'error') {
+        console.error(event.error.code, event.error.details.phase);
+      }
     }
   }
+} catch {
+  if (!stop.signal.aborted) {
+    process.exitCode = 1;
+    console.error('APPLICATION_AUDIO_FAILED');
+  }
 } finally {
-  const left = await audio.disconnect();
-  if (!left.ok) console.error(left.error.code); // Local stop is not remote leave proof.
-  await audio.close();
+  try {
+    const left = await closeOnce(); // Single automatic cleanup, even after failed connect.
+    if (left && !left.ok) {
+      process.exitCode = 1;
+      console.error(left.error.code, left.error.details.phase,
+        left.error.details.retryAfterMs, audio.state());
+    }
+  } finally {
+    process.removeListener('SIGINT', requestStop);
+    process.removeListener('SIGTERM', requestStop);
+  }
 }
 ```
 
+Signals initiate the retained, rejection-handled cleanup promise; `close()` cancels pending receiving and the abort signal also releases a blocked output-drain wait. A Boolean checked only after the next audio event cannot stop an idle stream. Use the application's equivalent cancellation hook outside a CLI. Force-kill, process crash and host failure cannot guarantee local or remote cleanup.
+
+Do not automatically call explicit `disconnect()` after a failed connect/transport cleanup: that method deliberately permits a later operator-requested leave attempt. Automatic `close()` preserves the earlier single-attempt leave result. If remote leave is unconfirmed, report `leaveFailure`/unknown membership and use the official app or a separately approved later attempt; do not claim departure from local stop. Inspect the `close()` envelope rather than discarding it.
+
 On a separately explicit publication request, call `await audio.publishAgent({bytes: generatedBytes, mimeType: 'audio/wav', maxDurationMs: 10000})`, where `generatedBytes` is actual authorized `Uint8Array` media, at most 8 MiB. Recognized MIME/header combinations are required: `audio/wav`, `audio/mpeg`, `audio/ogg`, `audio/webm`, `audio/mp4`. Required integer duration is finite and at most 30000 ms. No paths, URLs, base64 arguments or text-to-synthesize input. Header acceptance is not decoding or peer-heard proof.
 
-Sequence: **operator speech setup → private receive/agentAudio approval → direct status/connect → consume receive events → explicitly requested generated-byte publish with stage/control → stopPublishing/disconnect/close**. `connect` obtains fresh successful `me` through the existing API client itself, then performs guarded join/presence/leave. There is no separately observed MCP identity prerequisite. Join must match the approved channel, report `privacy_settings.type:"dm"` and `is_private:true`, not assert public visibility, supply RTC/PubNub credentials and include self in `users`. Unknown/broader visibility fails closed; invalid join starts no media and attempts one leave. Connect starts as audience.
+`publishAgentStream({sampleRate,maxDurationMs,idleMs?})` opens a raw **mono PCM16** stream for generated speech as it is produced: integer `sampleRate` 8000–48000 (for example 24000), required integer `maxDurationMs` at most 300000, optional integer `idleMs` 250–10000 (default 1500). It needs the same live `agentAudio` grant, explicit request, stage permission and healthy control as `publishAgent`, and is the same single `agent` source: `AUDIO_BUSY` while anything else is publishing. `writeAgentAudio({pcm})` then queues a `Uint8Array` of whole little-endian samples (2–480000 bytes) and returns `{bufferedMs}`; grant and stage are rechecked on every write. At most 120 seconds may be buffered: a write that would exceed it is rejected whole with `AUDIO_STREAM_OVERFLOW` and nothing is queued. The stream ends by itself after `idleMs` with nothing left to play, at `maxDurationMs`, on `stopPublishing()` (which discards unheard audio), or on stage/grant revocation. A write never reopens an ended stream: it returns `AUDIO_STREAM_CLOSED` and the caller starts a new one for a new explicitly requested publication. Underrun is silence. No text synthesis, paths, URLs or base64; local success is not independent peer-heard proof.
+
+```ts
+const opened = await audio.publishAgentStream({ sampleRate: 24000, maxDurationMs: 120000 });
+if (opened.ok) {
+  for await (const pcm of generatedSpeech) {            // Uint8Array chunks of PCM16 mono at 24 kHz
+    const written = await audio.writeAgentAudio({ pcm });
+    if (!written.ok) break;                             // AUDIO_STREAM_CLOSED / _OVERFLOW / revocation: do not loop
+  }
+  // Let it drain and idle out, or call stopPublishing() to cut it short.
+}
+```
+
+Stream verification so far is local only: the compiled publish worklet played a 440 Hz, 24 kHz PCM16 tone through a real Chromium AudioContext and a real SDK custom audio track; the receive worklet recovered about one second at the expected amplitude and pitch, the idle stop fired about 0.5 s after the audio ended, and a later write was refused. No room was joined and no Clubhouse request was made.
+
+Sequence: **operator speech setup → private receive/agentAudio approval → direct status/connect → consume receive events → explicitly requested generated-byte publish with stage/control → stopPublishing → single automatic close**. Connect obtains fresh successful `me` through the existing client; no MCP identity prerequisite exists. The default client waits 3000 ms after successful me **completion**, using a cancellable monotonic deadline before its first join attempt. This conservatively satisfies start spacing; cancellation prevents joining, grants are rechecked and a gate-denied join is never retried. Custom trusted API adapters own equivalent sequencing/admission. Join must match the approved channel, report `privacy_settings.type:"dm"`/`is_private:true`, not assert public visibility, supply RTC/PubNub credentials and include self. Invalid join starts no media and attempts one leave.
 
 Fresh authenticated feed evidence showed `is_private:true` on house rooms whose privacy metadata says they are open to everyone. Do not use that boolean alone as exclusive visibility proof. The DM-only gate does not establish safe solo-private creation: notification/participant semantics and an end/delete/status cleanup contract remain unverified. The backend's `channel_capabilities.closed` key is not evidence that `privacy_level:"closed"` is an accepted creation enum.
 
 No distinct authorized receiving identity or independent remote self-loopback has been established. Another tab with the same account is not independent peer evidence. Do not invent provider identities/UIDs or claim unsupported provider limitations to fill the gap; local SDK diagnostics are not remote reception proof.
 
-Publication requires current stage permission and healthy PubNub control; invitation is not a grant. Existing API controls membership/stage. Explicit authorized stage changes may occur through that API while connected; the core observes PubNub permission updates. Stop/disconnect media before independently replacing or leaving membership. The core never automatically promotes via become_speaker, grants mic permission, renews tokens, retries or rejoins. Generated-byte/file/mic publication begins only on its explicit method call; microphone eligibility alone never opens a mic.
+Publication requires current stage permission and healthy subscribed PubNub control. Initial HTTP join speaker flags are stale snapshots, not authority: `canPublish` remains false until an authoritative self `add_speaker` or self `join_channel` with `is_speaker:true` is observed after control subscription. An invitation is not a grant. Explicit authorized stage changes use the existing API while connected; the core observes control updates. Stop/disconnect media before independently replacing/leaving membership. The core never automatically promotes, grants mic permission, renews tokens, retries or rejoins. Publication begins only on its explicit method call; microphone eligibility never opens a mic. A competing publication returns `AUDIO_BUSY` without replacing/stopping the active source.
 
 Operator files are immutable SHA-256 approvals, at most 8 MiB. WAV/MP3/Ogg/WebM/MP4 header acceptance and successful browser decoding are both required. Changing a file invalidates approval; a recognized header is not decoding proof.
 
@@ -106,7 +164,7 @@ Physical microphone denial (`AUDIO_PUBLISH_FAILED`, sanitized `microphone-permis
 | Capability | Implemented today | Not implemented |
 |---|---|---|
 | Agent input: Clubhouse → agent | Mixed mono 16 kHz PCM16 through `receive()`; optional local Whisper transcript events | Per-participant PCM/transcripts and configurable input routing |
-| Agent output: agent → Clubhouse | Complete encoded media clips through `publishAgent()`; explicit approved file/microphone sources | Incremental PCM publication and configurable output routing |
+| Agent output: agent → Clubhouse | Complete encoded media clips through `publishAgent()`; incremental raw mono PCM16 through `publishAgentStream()`/`writeAgentAudio()`; explicit approved file/microphone sources | Configurable output routing |
 | Speaker attribution | Remote RTC UID inventory in connection state | A speaker identity on individual audio/transcript events |
 | Acoustic diarization | None; Whisper supplies transcription, not speaker separation | Speaker clustering/segmentation of mixed recordings or shared microphones |
 
@@ -114,7 +172,7 @@ The provider supplies separate remote audio tracks, but `createBrowserReceive()`
 
 ### Sample rates: 16 kHz receive versus 24 kHz agent audio
 
-PCM16 describes **16-bit samples**, not the sample rate. Current `receive()` emits **16000 Hz, mono PCM16**; local Whisper consumes that format. There is no implemented `receive({sampleRate:24000})` setting or raw 24 kHz PCM publication method.
+PCM16 describes **16-bit samples**, not the sample rate. Current `receive()` emits **16000 Hz, mono PCM16**; local Whisper consumes that format. There is no implemented `receive({sampleRate:24000})` setting. Raw 24 kHz PCM publication is `publishAgentStream({sampleRate:24000,...})`; before that existed there was no raw 24 kHz PCM publication method.
 
 `publishAgent()` accepts encoded containers rather than assuming their samples are 16 kHz. A valid **24 kHz PCM16 WAV** passed local browser decoding and real SDK BufferSource publication; the receive AudioWorklet still returned 16 kHz mono PCM. That smoke used a fixture RTC transport, not live Clubhouse. On the tested browser, decoding resampled the WAV to a 44.1 kHz AudioBuffer; the container's rate is not a guarantee of the browser/RTC processing rate.
 
@@ -149,10 +207,19 @@ Acceptance for that future work: two separately subscribed, overlapping sources 
 
 The real backend uses Agora 4.24.1 and PubNub 13.0.3 through isolated headed Chromium. This bridge is a core-service implementation detail, not a browser-demo product. Capability-protected loopback assets are private; transient credentials stay outside bridge HTML/navigation URLs, logs and MCP arguments/results. Provider SDK TLS requests may carry authenticators such as PubNub `authKey` according to their protocol; never print SDK-generated authenticated URLs or raw SDK exception text. Do not share browser credentials or grant files in chat.
 
+Browser privacy admission rejects nonempty inherited `DEBUG`, `DEBUG_FILE`, `PWDEBUG` and `PWDEBUGIMPL` before launch and non-cleanup bridge RPC, including unrelated DEBUG namespaces. Failure is `AUDIO_CONNECT_FAILED` with reason `unsafe-browser-logging`; it is not stage/room permission failure. Start a fresh process with all four flags unset; deleting them after import cannot undo cached logger state. Page-console suppression does not sanitize Playwright protocol output. Local bridge stop/disconnect/close remains permitted without passing new room credentials; approved HTTP leave still uses protected account authentication. HTTP-only API/MCP is unaffected. A production-bridge reproduction used fixture-only RTC/PubNub tokens and showed host protocol logging could echo them; this is not a claim about exposed live credentials or complete logger/security certification.
+Let the private-browser service own SDK loading: do not preload or independently statically import Playwright in its application's graph. Textual ordering does not prevent early CJS initialization during ESM linking. Preloaded SDK state, cached logger reconfiguration or unsupported diagnostic metadata fails closed; use a fresh service-owned process and tested dependencies, with unrelated Playwright activity in a separate process.
+
 Only one OS-user RTC connection lease is allowed at `~/.clubhouse-ai/audio-connection.lock`. HTTP join, heartbeat and leave use the shared fixed-origin `~/.clubhouse-ai/http-policy.json` gate: one in-flight globally, starts at least 3,000 ms apart, at most 20/minute and 300/hour rolling, writes at least 10,000 ms apart. Heartbeat failure disconnects without retry. The gate may block leave even after local audio has stopped; report `remoteLeaveConfirmed:false` and `membership:unknown` honestly. Never delete live locks to force a connection or cleanup.
 
 Unconfirmed remote leave returns `REMOTE_LEAVE_UNCONFIRMED`/`ok:false` in the direct envelope, with sanitized state and `leaveFailure`; there is no audio MCP `isError` result. Lifecycle cleanup attempts leave once; shutdown never automatically retries an earlier failed leave. A later explicit `disconnect()` may retry under policy. Provider RTC/control transport is not metered as Clubhouse HTTP; join/presence/leave and protected login verification are.
 
+Local shutdown is a separate result: `AUDIO_DISCONNECT_FAILED` means owned browser/media cleanup could not be confirmed. Successful owning-browser close is required even when the engine reports tracks stopped; failed close retains the bridge, conservative reconnect-required connection state and OS-user lease for explicit cleanup recovery. Conversely, confirmed owning-browser closure can establish local shutdown after an engine-disconnect failure. This is unresolved cleanup ownership, **not proof that a device is still capturing**. A disconnected Playwright transport is not browser-process exit evidence. Close the owning browser, verify capture has stopped and preserve remote-membership uncertainty independently. Page crashes preserve `browser-crashed`; worklet processor faults preserve `receive-failed` and invalidate media rather than presenting endless no-frame silence. Unsupported receive-device rates fail setup explicitly.
+
+Recognizer cancellation/close also requires confirmed child termination. `TRANSCRIPTION_STOP_FAILED` and `stopping` mean exit was not confirmed within the bounded stop window; replacement remains blocked until exit is observed. A timeout is not proof that recognition stopped. Inspect the sanitized shutdown envelope/state and resolve the owning local process without bypassing barriers; still report remote leave independently.
+
 Corrupt HTTP policy, clock rollback and incomplete lock ownership fail closed. HTTP 429 cooldown persists even for non-JSON responses, honors `Retry-After`, or uses exponential cooldown starting at 60 seconds and capped at 15 minutes when absent. Valid HTTP 503 `Retry-After` is honored. No automatic queues/retries/bypass.
 
 Authorization is limited to private disposable resources, not third-party follows/invites/SMS, payments, public rooms or Base44 broadcasting. Windows DPAPI is verified; macOS/Linux real-vault verification remains pending in GitHub issues #1/#2. See [startup](startup.md), [workflows](workflows.md), [coverage](endpoint-testing.md), [agent rules](../AGENTS.md) and the [core skill](../.agents/skills/clubhouse-core/SKILL.md).
+
+Production release must satisfy the [readiness gates](../README.md#production-readiness-and-release-gates), including approved private staging writes, independent real RTC receive/publish/cleanup observations and native target-platform vault verification. The historical fixture loops and audited lifecycle guards cannot establish those outcomes.

@@ -1,5 +1,6 @@
-import { PcmRing, SAMPLE_RATE } from './pcm.js';
-import type { AudioMediaState, AudioPermissionState, AudioSource, AudioDiagnostics, AudioNotify, AudioEvent, ConnectionInput, EncodedAudioInput, MicrophoneInput, ReceiveFrames, LocalAudioTrack, RemoteAudioUser, RtcClient, MediaSdk, BrowserReceive, ReceiveNode, AudioBridgeMethod, AudioBridgeValue } from './media-types.js';
+import { PcmRing, SAMPLE_RATE, MAX_STREAM_BUFFER_MS } from './pcm.js';
+import type { AudioMediaState, AudioPermissionState, AudioSource, AudioDiagnostics, AudioNotify, AudioEvent, ConnectionInput, EncodedAudioInput, MicrophoneInput, ReceiveFrames, StreamInput, StreamWrite, AudioBridgeMethod, AudioBridgeValue } from './media-types.js';
+import type { LocalAudioTrack, RemoteAudioUser, RtcClient, MediaSdk, BrowserReceive, ReceiveNode, BrowserStream, BrowserStreamOptions } from './browser-types.js';
 import { isJsonObject as isRecord } from '../api-types.js';
 export { isJsonObject as isRecord } from '../api-types.js';
 
@@ -11,13 +12,16 @@ const MESSAGES = Object.freeze({
   AUDIO_CANCELLED: 'Audio start was cancelled; no source remains active.',
   AUDIO_CONNECT_FAILED: 'Audio connection failed. Explicitly disconnect and reconnect.',
   AUDIO_PUBLISH_FAILED: 'Audio publishing failed; audio resources have been released.',
+  AUDIO_STREAM_CLOSED: 'No agent audio stream is open. Start one before writing audio.',
+  AUDIO_STREAM_OVERFLOW: 'The agent audio stream buffer is full. The rejected audio was not queued.',
   AUDIO_NO_FRAMES: 'No received audio frames are available.',
   AUDIO_RECEIVE_FAILED: 'Audio receive processing failed. Explicitly reconnect.',
   AUDIO_STOP_FAILED: 'Audio transport could not confirm shutdown. The local audio source is closed.',
+  AUDIO_DISCONNECT_FAILED: 'Local audio shutdown is not confirmed. Close the owning browser and verify that capture has stopped.',
 });
 const COMPONENTS: Readonly<Record<string, true>> = { agora: true, pubnub: true, 'browser-bridge': true, microphone: true, file: true, agent: true, receive: true };
-const PHASES: Readonly<Record<string, true>> = { 'create-client': true, 'receive-setup': true, 'audience-role': true, 'rtc-join': true, 'decode-file': true, 'create-file-track': true, 'start-file': true, 'decode-agent': true, 'create-agent-track': true, 'start-agent': true, 'open-microphone': true, 'host-role': true, 'publish-track': true, 'control-subscribe': true, 'bridge-startup': true, readFrames: true, stopPublishing: true, disconnect: true, connect: true, publishFile: true, publishAgent: true, publishMicrophone: true };
-const REASONS: Readonly<Record<string, true>> = { 'microphone-permission-denied': true, 'microphone-not-found': true, 'microphone-not-readable': true, 'file-decode-failed': true, 'file-duration-exceeds-limit': true, 'agent-decode-failed': true, 'agent-duration-exceeds-limit': true, 'rtc-uid-conflict': true, 'rtc-token-expired': true, 'network-failed': true, 'not-supported': true, 'control-subscription-failed': true };
+const PHASES: Readonly<Record<string, true>> = { 'create-client': true, 'receive-setup': true, 'audience-role': true, 'rtc-join': true, 'decode-file': true, 'create-file-track': true, 'start-file': true, 'decode-agent': true, 'create-agent-track': true, 'create-agent-stream': true, 'start-agent': true, 'open-microphone': true, 'host-role': true, 'publish-track': true, 'control-subscribe': true, 'bridge-startup': true, readFrames: true, stopPublishing: true, disconnect: true, connect: true, publishFile: true, publishAgent: true, publishMicrophone: true, publishAgentStream: true, writeAgentAudio: true };
+const REASONS: Readonly<Record<string, true>> = { 'microphone-permission-denied': true, 'microphone-not-found': true, 'microphone-not-readable': true, 'file-decode-failed': true, 'file-duration-exceeds-limit': true, 'agent-decode-failed': true, 'agent-duration-exceeds-limit': true, 'rtc-uid-conflict': true, 'rtc-token-expired': true, 'network-failed': true, 'not-supported': true, 'control-subscription-failed': true, 'unsafe-browser-logging': true };
 const BROWSER_ERRORS = { NotAllowedError: true, NotFoundError: true, NotReadableError: true, NotSupportedError: true, EncodingError: true, AbortError: true } as const;
 const SDK_CODES = { PERMISSION_DENIED: true, DEVICE_NOT_FOUND: true, NOT_READABLE: true, UID_CONFLICT: true, TOKEN_EXPIRE: true, NETWORK_ERROR: true, NETWORK_TIMEOUT: true, NOT_SUPPORTED: true } as const;
 function listed<Key extends string>(table: Readonly<Record<Key, true>>, value: unknown): value is Key { return typeof value === 'string' && Object.hasOwn(table, value); }
@@ -30,6 +34,9 @@ export function isAudioState(value: unknown): value is AudioMediaState {
 export function isReceiveFrames(value: unknown): value is ReceiveFrames {
   return isRecord(value) && typeof value.available === 'boolean' && value.format === 'pcm16' && value.sampleRate === SAMPLE_RATE && value.channels === 1
     && typeof value.durationMs === 'number' && Number.isFinite(value.durationMs) && typeof value.droppedDurationMs === 'number' && Number.isFinite(value.droppedDurationMs) && typeof value.data === 'string';
+}
+export function isStreamWrite(value: unknown): value is StreamWrite {
+  return isRecord(value) && typeof value.bufferedMs === 'number' && Number.isFinite(value.bufferedMs) && value.bufferedMs >= 0;
 }
 export function isAudioEvent(value: unknown): value is AudioEvent {
   return isRecord(value) && (value.type === 'state' ? isAudioState(value.state) : (value.type === 'permission-revoked' || value.type === 'disconnected') && typeof value.reason === 'string');
@@ -101,24 +108,56 @@ function validateEncodedAudio(input: unknown, maximumBytes: number, mimeTypes: R
 }
 export function validateFile(input: unknown): asserts input is EncodedAudioInput { validateEncodedAudio(input, 10 * 1024 * 1024, FILE_MIME_TYPES); }
 export function validateAgent(input: unknown): asserts input is EncodedAudioInput { validateEncodedAudio(input, 8 * 1024 * 1024, AGENT_MIME_TYPES); }
+export const MAX_STREAM_DURATION_MS = 300000;
+export const MAX_STREAM_WRITE_BYTES = 480000;
+export const DEFAULT_STREAM_IDLE_MS = 1500;
+// Raw PCM16 mono at a caller-declared rate; bounded like every other source, with a longer ceiling.
+export function validateStream(input: unknown): asserts input is StreamInput {
+  duration(isRecord(input) ? input.maxDurationMs : undefined, MAX_STREAM_DURATION_MS);
+  if (!isRecord(input) || !Object.keys(input).every((key) => ['sampleRate', 'maxDurationMs', 'idleMs'].includes(key))
+    || typeof input.sampleRate !== 'number' || !Number.isInteger(input.sampleRate) || input.sampleRate < 8000 || input.sampleRate > 48000
+    || (input.idleMs !== undefined && (typeof input.idleMs !== 'number' || !Number.isInteger(input.idleMs) || input.idleMs < 250 || input.idleMs > 10000))) {
+    throw new AudioRuntimeError('INVALID_AUDIO_INPUT');
+  }
+}
+export function validateStreamWrite(input: unknown): asserts input is { pcm: Uint8Array } {
+  if (!isRecord(input) || !(input.pcm instanceof Uint8Array) || input.pcm.byteLength < 2 || input.pcm.byteLength % 2 || input.pcm.byteLength > MAX_STREAM_WRITE_BYTES) {
+    throw new AudioRuntimeError('INVALID_AUDIO_INPUT');
+  }
+}
+// The bridge carries stream PCM as base64; decode to little-endian samples on the far side.
+function decodeStreamSamples(input: unknown): Int16Array {
+  if (!isRecord(input) || typeof input.data !== 'string' || !input.data.length || input.data.length > Math.ceil(MAX_STREAM_WRITE_BYTES / 3) * 4
+    || input.data.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(input.data)) throw new AudioRuntimeError('INVALID_AUDIO_INPUT');
+  const binary = atob(input.data);
+  if (binary.length < 2 || binary.length % 2) throw new AudioRuntimeError('INVALID_AUDIO_INPUT');
+  const samples = new Int16Array(binary.length / 2);
+  for (let i = 0; i < samples.length; i++) {
+    const value = binary.charCodeAt(i * 2) | (binary.charCodeAt(i * 2 + 1) << 8);
+    samples[i] = value >= 0x8000 ? value - 0x10000 : value;
+  }
+  return samples;
+}
 const PUBLIC_APP_ID = '938de3e8055e42b281bb8c6f69c21f78';
 
 export type AudioTimer = NodeJS.Timeout | number | symbol;
 export interface MediaEngineOptions<Decoded extends { duration: number }> {
   sdk: MediaSdk<Decoded>;
-  createReceive(onPcm: (pcm: Int16Array) => void): Promise<BrowserReceive>;
+  createReceive(onPcm: (pcm: Int16Array) => void, onFailure: () => void): Promise<BrowserReceive>;
   decodeAudio(bytes: Uint8Array, mimeType: string): Promise<Decoded>;
+  createStream?(options: BrowserStreamOptions): Promise<BrowserStream>;
   notify?: AudioNotify;
   schedule?: (callback: () => void, milliseconds: number) => AudioTimer;
   cancelTimer?: (timer: AudioTimer) => unknown;
 }
 function cancelScheduledTimer(timer: AudioTimer) { if (typeof timer !== 'symbol') clearTimeout(timer); }
 // Dependencies are explicit so isolated state-machine tests never need device permission.
-export function createMediaEngine<Decoded extends { duration: number }>({ sdk, createReceive, decodeAudio, notify = () => {}, schedule = setTimeout, cancelTimer = cancelScheduledTimer }: MediaEngineOptions<Decoded>): MediaEngine {
+export function createMediaEngine<Decoded extends { duration: number }>({ sdk, createReceive, decodeAudio, createStream, notify = () => {}, schedule = setTimeout, cancelTimer = cancelScheduledTimer }: MediaEngineOptions<Decoded>): MediaEngine {
   let client: RtcClient | null = null, receive: BrowserReceive | null = null;
   let connected = false, allowed = false, permissionState: AudioPermissionState = 'disconnected';
   let current: LocalAudioTrack | null = null, starting = false, source: AudioSource | null = null, epoch = 0, timer: AudioTimer | null = null, stopping: Promise<void> | null = null;
   let failed = false;
+  let sink: BrowserStream | null = null, sinkRate = 0;
   const remotes = new Map<string, ReceiveNode>();
   const remoteVersions = new Map<string, symbol>();
   const ring = new PcmRing();
@@ -142,11 +181,14 @@ export function createMediaEngine<Decoded extends { duration: number }>({ sdk, c
   async function stopPublishing() {
     epoch++;
     if (timer !== null) { cancelTimer(timer); timer = null; }
-    const track = current;
+    const track = current, stream = sink;
     current = null;
     source = null;
+    sink = null;
     // Close the physical device BEFORE any network await, including failed unpublish.
     release(track);
+    // Queued stream audio is discarded with its context; nothing unheard survives a stop.
+    void stream?.close().catch(() => {});
     emit();
     if (stopping) await stopping;
     const rtc = client;
@@ -208,7 +250,7 @@ export function createMediaEngine<Decoded extends { duration: number }>({ sdk, c
       sdk.disableLogUpload();
       client = sdk.createClient({ mode: 'live', codec: 'vp8' });
       phase = 'receive-setup';
-      receive = await createReceive((pcm) => ring.push(pcm));
+      receive = await createReceive((pcm) => ring.push(pcm), () => { void invalidate('receive-failed'); });
       if (ticket !== epoch) throw new AudioRuntimeError('AUDIO_CANCELLED');
       const subscribeRemote = (user: RemoteAudioUser, mediaType: string) => {
         const uid = Number(user.uid);
@@ -223,12 +265,15 @@ export function createMediaEngine<Decoded extends { duration: number }>({ sdk, c
             await rtc.subscribe(user, 'audio');
             if (failed || rtc !== client || !connected || remoteVersions.get(key) !== version || user.hasAudio === false) return;
             detach(user.uid);
+            remoteVersions.set(key, version);
             if (!receive || !user.audioTrack) throw new AudioRuntimeError('AUDIO_RECEIVE_FAILED');
             const node = receive.attach(user.audioTrack.getMediaStreamTrack());
             remotes.set(String(user.uid), node);
             receive.setActive(true);
             emit();
-          } catch { if (!failed && rtc === client) await invalidate('receive-failed'); }
+          } catch {
+            if (!failed && rtc === client && remoteVersions.get(key) === version && user.hasAudio !== false) await invalidate('receive-failed');
+          }
         })();
       };
       client.on('user-published', subscribeRemote);
@@ -308,6 +353,58 @@ export function createMediaEngine<Decoded extends { duration: number }>({ sdk, c
       throw safeAudioError(error, 'AUDIO_PUBLISH_FAILED', { component: kind, phase, maxDurationMs: input.maxDurationMs });
     } finally { starting = false; }
   }
+  async function publishAgentStream(raw: unknown) {
+    assertReady();
+    const rtc = client;
+    if (!rtc) throw new AudioRuntimeError('AUDIO_NOT_CONNECTED');
+    if (starting || current || stopping) throw new AudioRuntimeError('AUDIO_BUSY');
+    validateStream(raw);
+    const input = raw;
+    if (!createStream) throw new AudioRuntimeError('AUDIO_PUBLISH_FAILED', { component: 'agent', phase: 'create-agent-stream', reason: 'not-supported' });
+    starting = true;
+    const ticket = ++epoch;
+    let track: LocalAudioTrack | undefined, stream: BrowserStream | undefined;
+    timer = schedule(() => { void stopPublishing().catch(() => {}); }, input.maxDurationMs);
+    let phase = 'create-agent-stream';
+    try {
+      const opened = stream = await createStream({
+        sampleRate: input.sampleRate, idleMs: input.idleMs ?? DEFAULT_STREAM_IDLE_MS,
+        // A drained or faulted stream ends its own publication; the caller starts another to speak again.
+        onIdle: () => { if (sink === opened) void stopPublishing().catch(() => {}); },
+      });
+      check(ticket);
+      phase = 'create-agent-track';
+      const created = track = await sdk.createCustomAudioTrack({ mediaStreamTrack: opened.track });
+      check(ticket);
+      current = created; sink = opened; sinkRate = input.sampleRate;
+      const media = created.getMediaStreamTrack();
+      media.addEventListener?.('ended', () => { if (current === created) void stopPublishing().catch(() => {}); });
+      created.on('track-ended', () => { if (current === created) void stopPublishing().catch(() => {}); });
+      phase = 'host-role';
+      await rtc.setClientRole('host');
+      check(ticket);
+      phase = 'publish-track';
+      await rtc.publish([created]);
+      check(ticket);
+      source = 'agent';
+      opened.arm();
+      emit();
+      return state();
+    } catch (error) {
+      release(track);
+      if (stream && sink !== stream) await stream.close().catch(() => {});
+      await stopPublishing().catch(() => {});
+      throw safeAudioError(error, 'AUDIO_PUBLISH_FAILED', { component: 'agent', phase, maxDurationMs: input.maxDurationMs });
+    } finally { starting = false; }
+  }
+  function writeAgentAudio(raw: unknown): StreamWrite {
+    if (!connected || failed) throw new AudioRuntimeError('AUDIO_NOT_CONNECTED');
+    if (!allowed) throw new AudioRuntimeError('AUDIO_PERMISSION_REQUIRED');
+    if (!sink || source !== 'agent') throw new AudioRuntimeError('AUDIO_STREAM_CLOSED');
+    const buffered = sink.write(decodeStreamSamples(raw));
+    if (buffered < 0) throw new AudioRuntimeError('AUDIO_STREAM_OVERFLOW');
+    return { bufferedMs: buffered * 1000 / sinkRate };
+  }
   function readFrames({ maxDurationMs = 1000 }: { maxDurationMs?: number } = {}): ReceiveFrames {
     duration(maxDurationMs, 5000);
     if (!connected || failed) throw new AudioRuntimeError('AUDIO_NOT_CONNECTED');
@@ -336,20 +433,28 @@ export function createMediaEngine<Decoded extends { duration: number }>({ sdk, c
     emit();
     return state();
   }
-  return { connect, state, setPermission, invalidate, readFrames, publishFile: (input: unknown) => start('file', input), publishAgent: (input: unknown) => start('agent', input), publishMicrophone: (input: unknown) => start('microphone', input), stopPublishing, disconnect };
+  return { connect, state, setPermission, invalidate, readFrames, publishFile: (input: unknown) => start('file', input), publishAgent: (input: unknown) => start('agent', input), publishMicrophone: (input: unknown) => start('microphone', input), publishAgentStream, writeAgentAudio, stopPublishing, disconnect };
 }
 
-export async function createBrowserReceive(onPcm: (pcm: Int16Array) => void, workletUrl: URL): Promise<BrowserReceive> {
+export async function createBrowserReceive(onPcm: (pcm: Int16Array) => void, workletUrl: URL, onFailure: () => void): Promise<BrowserReceive> {
   const context = new AudioContext();
   try {
+    if (!Number.isFinite(context.sampleRate) || context.sampleRate < SAMPLE_RATE) throw new AudioRuntimeError('AUDIO_RECEIVE_FAILED');
     await context.audioWorklet.addModule(workletUrl.href);
     const processor = new AudioWorkletNode(context, 'clubhouse-receive', { channelCount: 1, channelCountMode: 'explicit', numberOfInputs: 1, numberOfOutputs: 1 });
+    let processingFailed = false;
+    processor.onprocessorerror = () => {
+      if (processingFailed) return;
+      processingFailed = true;
+      processor.port.onmessage = null;
+      onFailure();
+    };
     const silent = context.createGain();
     silent.gain.value = 0;
     processor.connect(silent).connect(context.destination);
     processor.port.onmessage = ({ data }: MessageEvent<unknown>) => { if (data instanceof Int16Array) onPcm(data); };
     await context.resume();
-    if (context.state !== 'running') throw new AudioRuntimeError('AUDIO_RECEIVE_FAILED');
+    if (context.state !== 'running' || processingFailed) throw new AudioRuntimeError('AUDIO_RECEIVE_FAILED');
     const sources = new Set<{ track: MediaStreamTrack; node: MediaStreamAudioSourceNode }>();
     let enabled = false;
     const update = () => processor.port.postMessage(enabled && [...sources].some(({ track }) => !track.muted && track.readyState === 'live'));
@@ -375,10 +480,49 @@ export async function createBrowserReceive(onPcm: (pcm: Int16Array) => void, wor
           for (const event of ['mute', 'unmute', 'ended']) track.removeEventListener(event, update);
         }
         sources.clear();
-        processor.port.onmessage = null; processor.disconnect(); silent.disconnect(); await context.close();
+        processor.onprocessorerror = null; processor.port.onmessage = null; processor.disconnect(); silent.disconnect(); await context.close();
       },
     };
   } catch { await context.close().catch(() => {}); throw new AudioRuntimeError('AUDIO_RECEIVE_FAILED'); }
+}
+export async function createBrowserStream({ sampleRate, idleMs, onIdle }: BrowserStreamOptions, workletUrl: URL): Promise<BrowserStream> {
+  // The context runs at the caller's rate, so samples are played as written with no resampling here.
+  const context = new AudioContext({ sampleRate });
+  try {
+    if (context.sampleRate !== sampleRate) throw new AudioRuntimeError('AUDIO_PUBLISH_FAILED');
+    await context.audioWorklet.addModule(workletUrl.href);
+    const node = new AudioWorkletNode(context, 'clubhouse-publish', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
+    const destination = context.createMediaStreamDestination();
+    node.connect(destination);
+    const limit = MAX_STREAM_BUFFER_MS * sampleRate / 1000;
+    let written = 0, played = 0, ended = false;
+    const finish = () => { if (!ended) { ended = true; onIdle(); } };
+    node.port.onmessage = ({ data }: MessageEvent<unknown>) => {
+      if (data === 'idle') finish();
+      else if (typeof data === 'number' && data >= played && data <= written) played = data;
+    };
+    node.onprocessorerror = finish;
+    await context.resume();
+    const track = destination.stream.getAudioTracks()[0];
+    if (context.state !== 'running' || !track) throw new AudioRuntimeError('AUDIO_PUBLISH_FAILED');
+    return {
+      track,
+      arm() { node.port.postMessage(idleMs); },
+      write(pcm) {
+        if (ended) return -1;
+        if (written - played + pcm.length > limit) return -1;
+        written += pcm.length;
+        node.port.postMessage(pcm, [pcm.buffer]);
+        return written - played;
+      },
+      async close() {
+        ended = true;
+        node.onprocessorerror = null; node.port.onmessage = null; node.disconnect();
+        try { track.stop(); } catch {}
+        await context.close();
+      },
+    };
+  } catch (error) { await context.close().catch(() => {}); throw error instanceof AudioRuntimeError ? error : new AudioRuntimeError('AUDIO_PUBLISH_FAILED'); }
 }
 export async function decodeBrowserAudio(bytes: Uint8Array): Promise<AudioBuffer> {
   const context = new AudioContext();
@@ -398,6 +542,8 @@ export interface MediaEngine {
   publishFile(input: unknown): Promise<AudioMediaState>;
   publishAgent(input: unknown): Promise<AudioMediaState>;
   publishMicrophone(input: unknown): Promise<AudioMediaState>;
+  publishAgentStream(input: unknown): Promise<AudioMediaState>;
+  writeAgentAudio(input: unknown): StreamWrite;
   stopPublishing(): Promise<AudioMediaState>;
   disconnect(): Promise<AudioMediaState>;
 }
@@ -416,6 +562,8 @@ export async function callMediaEngine(engine: MediaEngine, method: AudioBridgeMe
     case 'publishFile': return engine.publishFile(input);
     case 'publishAgent': return engine.publishAgent(input);
     case 'publishMicrophone': return engine.publishMicrophone(input);
+    case 'publishAgentStream': return engine.publishAgentStream(input);
+    case 'writeAgentAudio': return engine.writeAgentAudio(input);
     case 'stopPublishing': return engine.stopPublishing();
     case 'disconnect': return engine.disconnect();
   }

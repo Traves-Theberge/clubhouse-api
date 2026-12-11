@@ -2,17 +2,18 @@ import test from 'node:test';
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { execFile } from 'node:child_process';
+import childProcess, { execFile } from 'node:child_process';
 import { PassThrough, Writable } from 'node:stream';
 import { chmod, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
 import { createLocalTranscriber, TranscriptionError } from '../src/transcription.js';
 import type { PCMInput } from '../src/transcription.js';
 import { createRecognizer } from '../src/transcription/protocol.js';
 import type { RecognizerOptions } from '../src/transcription/protocol.js';
-import { commitConfiguration, createProtectedDirectory, fileDigest, installationRoot, loadConfiguration, MODEL_FILES, protectPaths } from '../src/transcription/configuration.js';
+import { assertTrustedDirectory, assertTrustedPython, commitConfiguration, createProtectedDirectory, fileDigest, installationRoot, loadConfiguration, MODEL_FILES, protectPaths } from '../src/transcription/configuration.js';
 import type { ModelFile, TranscriptionConfiguration } from '../src/transcription/configuration.js';
 import { setupLocalTranscription } from '../src/transcription/setup.js';
 import { acquireLocalLease } from '../src/rate-limit.js';
@@ -60,7 +61,7 @@ function transport(t: TestContext, options: RecognizerOptions = {}) {
 }
 
 async function directory(t: TestContext): Promise<string> {
-  const path = await mkdtemp(join(tmpdir(), 'clubhouse-transcription-'));
+  const path = await mkdtemp(join(homedir(), '.clubhouse-transcription-fixture-'));
   await protectPaths([path]);
   t.after(() => rm(path, { recursive: true, force: true }));
   return path;
@@ -352,4 +353,156 @@ test('setup reports a failed Python prerequisite without exposing its path or re
     return true;
   });
   assert.equal(await readFile(f.configFile, 'utf8'), before);
+});
+
+test('unconfirmed worker termination blocks replacement until late close proves exit', async () => {
+  for (const outcome of ['false', 'throw', 'nonclosing']) {
+    const children: TestWorker[] = [];
+    const recognizer = createRecognizer({ configuration: { python: 'fixture', modelPath: 'fixture' }, spawnWorker() {
+      const child = new TestWorker();
+      child.kill = () => { if (outcome === 'throw') throw new Error(SECRET); return outcome !== 'false'; };
+      children.push(child);
+      return child;
+    } });
+    try {
+      const first = recognizer.transcribe(PCM);
+      const cancelled = assert.rejects(first, code('TRANSCRIPTION_CANCELLED'));
+      await assert.rejects(recognizer.cancel(), code('TRANSCRIPTION_STOP_FAILED'));
+      await cancelled;
+      await assert.rejects(recognizer.transcribe(PCM), code('TRANSCRIPTION_STOP_FAILED'));
+      assert.equal(children.length, 1);
+      children[0].exitCode = 1; children[0].emit('close', 1);
+      const next = recognizer.transcribe(PCM);
+      children[1].ready(); children[1].answer(children[1].requests[0]);
+      assert.equal((await next).text, 'A meaningful spoken sentence.');
+    } finally {
+      for (const child of children) { child.exitCode = 1; child.emit('close', 1); }
+      await recognizer.close();
+    }
+  }
+});
+
+test('protected children do not conceal an other-writable replacement ancestor', async (t) => {
+  const parent = await directory(t);
+  const shared = join(parent, 'shared');
+  const privateDirectory = join(shared, 'private');
+  await createProtectedDirectory(shared);
+  await createProtectedDirectory(privateDirectory);
+  const python = join(privateDirectory, process.platform === 'win32' ? 'python.exe' : 'python');
+  await writeFile(python, 'synthetic-no-execution', { mode: 0o700 });
+  await protectPaths([python]);
+  await parentAccess(shared, true);
+  await assert.rejects(assertTrustedDirectory(privateDirectory), code('TRANSCRIPTION_CONFIG_INVALID'));
+  await assert.rejects(assertTrustedPython(python), code('TRANSCRIPTION_CONFIG_INVALID'));
+});
+
+test('unsafe discovered executables are refused before any interpreter or launcher execution', async (t) => {
+  const parent = await directory(t);
+  const unsafe = join(parent, 'unsafe');
+  await createProtectedDirectory(unsafe);
+  for (const name of ['py', 'python', 'python3']) {
+    await writeFile(join(unsafe, process.platform === 'win32' ? `${name}.exe` : name), 'synthetic-never-executed', { mode: 0o700 });
+  }
+  await parentAccess(unsafe, true);
+  const previousPath = process.env.PATH;
+  let executed = 0;
+  const spawn = t.mock.method(childProcess, 'spawn', () => { executed++; throw new Error(SECRET); });
+  syncBuiltinESMExports();
+  process.env.PATH = unsafe;
+  try {
+    await assert.rejects(setupLocalTranscription({ configFile: join(parent, 'transcription.json') }), code('TRANSCRIPTION_SETUP_INVALID'));
+    assert.equal(executed, 0);
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath;
+    spawn.mock.restore(); syncBuiltinESMExports();
+  }
+});
+
+test('close reports unconfirmed termination and remains terminal after a late child exit', async () => {
+  const child = new TestWorker(); child.kill = () => false;
+  const recognizer = createRecognizer({ configuration: { python: 'fixture', modelPath: 'fixture' }, spawnWorker: () => child });
+  try {
+    const first = recognizer.transcribe(PCM);
+    const closed = assert.rejects(first, code('TRANSCRIPTION_CLOSED'));
+    await assert.rejects(recognizer.close(), code('TRANSCRIPTION_STOP_FAILED'));
+    await closed;
+    assert.equal(recognizer.state().stopping, true);
+    assert.equal(recognizer.state().errorCode, 'TRANSCRIPTION_STOP_FAILED');
+    await assert.rejects(recognizer.transcribe(PCM), code('TRANSCRIPTION_CLOSED'));
+    child.exitCode = 1; child.emit('close', 1);
+    await recognizer.close();
+    assert.equal(recognizer.state().stopping, undefined);
+    await assert.rejects(recognizer.transcribe(PCM), code('TRANSCRIPTION_CLOSED'));
+  } finally { child.exitCode = 1; child.emit('close', 1); await recognizer.close(); }
+});
+
+test('supplementary Unicode respects host UTF-16 segment limits', async (t) => {
+  const { recognizer, children } = transport(t);
+  const first = recognizer.transcribe(PCM);
+  const child = children[0]; child.ready();
+  const text = '\u{20000}'.repeat(1024);
+  child.answer(child.requests[0], { segments: [{ startMs: 0, endMs: 500, text }] });
+  assert.equal((await first).text, text);
+  const second = recognizer.transcribe(PCM);
+  const rejected = assert.rejects(second, code('TRANSCRIPTION_RESULT_INVALID'));
+  child.answer(child.requests[1], { segments: [{ startMs: 0, endMs: 500, text: `${text}\u{20000}` }] });
+  await rejected;
+});
+
+test('trusted-owned sticky ancestors protect private children on POSIX', { skip: process.platform === 'win32' }, async (t) => {
+  const parent = await directory(t);
+  const shared = join(parent, 'shared');
+  const privateDirectory = join(shared, 'private');
+  await createProtectedDirectory(shared); await createProtectedDirectory(privateDirectory);
+  const python = join(privateDirectory, 'python');
+  await writeFile(python, 'synthetic-no-execution', { mode: 0o700 });
+  await chmod(shared, 0o1777);
+  await assertTrustedDirectory(privateDirectory);
+  await assertTrustedPython(python);
+  await chmod(shared, 0o777);
+  await assert.rejects(assertTrustedPython(python), code('TRANSCRIPTION_CONFIG_INVALID'));
+});
+
+test('Windows ancestor sibling creation and inherit-only grants do not imply replacement authority', { skip: process.platform !== 'win32' }, async (t) => {
+  const parent = await directory(t);
+  const shared = join(parent, 'shared');
+  const privateDirectory = join(shared, 'private');
+  await createProtectedDirectory(shared); await createProtectedDirectory(privateDirectory);
+  for (const rights of ['(WD,AD)', '(OI)(CI)(IO)M']) {
+    await new Promise<void>((resolve, reject) => execFile('C:\\Windows\\System32\\icacls.exe',
+      [shared, '/grant:r', `*S-1-5-32-545:${rights}`], { windowsHide: true, timeout: 15000, maxBuffer: 4096 },
+      (error) => error ? reject(error) : resolve()));
+    await assertTrustedDirectory(privateDirectory);
+  }
+});
+
+test('trusted Windows launcher inventories never execute an untrusted reported interpreter', { skip: process.platform !== 'win32' }, async (t) => {
+  const parent = await directory(t);
+  const launcher = join(parent, 'py.exe'), unsafe = join(parent, 'unsafe');
+  await writeFile(launcher, 'synthetic-launcher'); await protectPaths([launcher]);
+  await createProtectedDirectory(unsafe);
+  const python = join(unsafe, 'python.exe');
+  await writeFile(python, 'synthetic-interpreter'); await protectPaths([python]);
+  await parentAccess(unsafe, true);
+  const previousPath = process.env.PATH;
+  let interpreterExecutions = 0, inventories = 0;
+  const spawn = t.mock.method(childProcess, 'spawn', (program: string, args?: readonly string[]) => {
+    if (program !== launcher || !Array.isArray(args) || args.length !== 1 || args[0] !== '-0p') {
+      interpreterExecutions++; throw new Error(SECRET);
+    }
+    inventories++;
+    const child = new childProcess.ChildProcess();
+    const stdout = new PassThrough(); child.stdout = stdout;
+    queueMicrotask(() => { stdout.end(` -V:3.12 * ${python}\r\n`); child.emit('close', 0); });
+    return child;
+  });
+  syncBuiltinESMExports(); process.env.PATH = parent;
+  try {
+    await assert.rejects(setupLocalTranscription({ configFile: join(parent, 'transcription.json') }), code('TRANSCRIPTION_SETUP_INVALID'));
+    assert.equal(inventories, 1);
+    assert.equal(interpreterExecutions, 0);
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath;
+    spawn.mock.restore(); syncBuiltinESMExports();
+  }
 });

@@ -34,6 +34,15 @@ def emit(value):
     protocol_output.flush()
 
 
+def utf16_length(text, maximum):
+    # Host limits use UTF-16 code units, not Python Unicode code points.
+    length = 0
+    for character in text:
+        length += 2 if ord(character) > 0xFFFF else 1
+        if length > maximum:
+            raise ValueError("text")
+    return length
+
 def load_model(path):
     from importlib.metadata import version
     from faster_whisper import WhisperModel
@@ -68,14 +77,13 @@ def recognize(model, request):
         if len(segments) >= MAX_SEGMENTS or not math.isfinite(segment.start) or not math.isfinite(segment.end):
             raise ValueError("segments")
         text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", "", segment.text).strip()
-        if len(text) > 2048:
-            raise ValueError("text")
+        text_length = utf16_length(text, 2048)
         start = min(duration_ms, max(previous_end, 0, round(segment.start * 1000, 3)))
         end = min(duration_ms, max(start, round(segment.end * 1000, 3)))
         previous_end = end
         if not text:
             continue
-        total_text += len(text) + (1 if segments else 0)
+        total_text += text_length + (1 if segments else 0)
         if total_text > MAX_TEXT:
             raise ValueError("text")
         segments.append({"startMs": start, "endMs": end, "text": text})

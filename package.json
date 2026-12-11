@@ -4,6 +4,20 @@
   "private": true,
   "description": "Unofficial Clubhouse API, strict TypeScript agent audio core and optional stdio MCP adapter",
   "type": "module",
+  "files": [
+    "dist/src",
+    "dist/scripts",
+    "src",
+    "scripts",
+    "test",
+    "tsconfig.json",
+    "openapi.json",
+    "docs",
+    "llms.txt",
+    "AGENTS.md",
+    ".agents/skills/clubhouse-core",
+    "research"
+  ],
   "exports": {
     "./api": {
       "types": "./dist/src/client.d.ts",
@@ -20,6 +34,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && node dist/scripts/copy-assets.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "prepack": "npm run build",
     "start": "node dist/src/server.js",
     "docs": "node dist/src/docs.js",
     "login": "node dist/src/cli.js login",

@@ -27,6 +27,8 @@ npm test
 
 TypeScript **7.0.2** is pinned from the current stable npm release. Runtime, browser media/worklet modules, validation scripts and tests are `.ts` sources; `npm run build` emits ESM JavaScript and public `.d.ts` declarations into ignored `dist/`. Package imports expose those compiled implementations with their types. Build after changing source before starting a CLI/MCP host; `npm test` and `npm run validate` build automatically. Vendor declaration checks are skipped, but authored code is checked with `strict: true` and cannot emit on type errors.
 
+For another ESM application, install a private `npm pack` tarball, not an assumed public registry release. See [separate-app installation, command directories and shared protected-session selection](docs/startup.md#use-the-package-from-a-separate-application). The checkout examples use package self-reference; dependency copies have their own default session root, while HTTP policy, audio grants and RTC ownership remain OS-user-global.
+
 The narrow Python boundary remains the existing native `faster-whisper` CPU/int8 worker and operator model bootstrap. TypeScript owns configuration, installation orchestration, process protocol and lifecycle; the build copies the two Python assets beside their compiled orchestrators. This migration does not replace real recognition with a JavaScript mock or cloud fallback.
 
 For local login, the helper uses a headed browser. If a supported installed Chrome is unavailable, install Playwright's Chromium:
@@ -55,6 +57,9 @@ npm run status
 ```
 
 Complete the website's login yourself in the browser window. The helper verifies the protected account endpoint and the observed Secure/HttpOnly `sessionid` cookie before saving the selected cookie jar through the OS protection backend and atomically writing `.local/session.json`. It captures only safe handshake metadata and reports success after protected persistence finishes. It does not bypass CAPTCHA or ask the model for SMS codes. Browser credentials must not be shared in chat.
+
+**Disable inherited browser diagnostic logging before starting a fresh process.** Login and direct audio refuse nonempty `DEBUG`, `DEBUG_FILE`, `PWDEBUG` or `PWDEBUGIMPL`, including unrelated DEBUG namespaces. Playwright protocol diagnostics can expose cookies/RTC/control arguments outside the page console; console suppression does not sanitize them. Login reports `BROWSER_LOGGING_UNSAFE`; audio reports `AUDIO_CONNECT_FAILED` with `unsafe-browser-logging`. Unset the flags in the launcher environment and restart: clearing them after imports cannot disable cached logging. HTTP-only API/MCP remains usable, and audio stop/disconnect/close remain permitted for cleanup. See [safe troubleshooting](docs/errors.md#unsafe-browser-diagnostic-logging).
+Let the private-browser service own its Playwright load: do not preload Playwright or independently statically import it in that application's module graph. ESM linking can initialize its CJS SDK before our privacy snapshot, even if the service import is written first. Use a separate process for unrelated Playwright activity. Preloaded SDK state, cached logger reconfiguration and unsupported diagnostic metadata fail closed; preserve a tested dependency lockfile.
 
 **Before requesting the SMS, select the actual country/region for your phone number.** Do not rely on the default USA selection or just the shared `+1` prefix for USA/Canada. If the selector includes the country code, enter the national number without adding that code again. If delivery fails, check the region and format, then note whether the page reached code entry or showed an error before requesting another SMS. Do not resend automatically. See the [authentication workflow](docs/workflows.md#authentication-local-human-interaction).
 
@@ -111,6 +116,45 @@ The result envelope is:
 
 Pagination is explicit: one page per call, reuse returned opaque cursors, and stop on missing/repeated cursors or the requested result budget. The service never silently crawls an entire account.
 
+### Direct HTTP API initialization
+
+The public HTTP client is independent of MCP. It requires a trusted `spec` or compiled `operations`; `createClient()` without that configuration is not a supported initialization. `loadSpecification()` loads the installed package's shipped fixed-origin contract. The exported `ClientConfiguration` expresses the required contract input, while `ClientOptions` contains reusable optional settings.
+
+After [package installation and absolute-session pairing](docs/startup.md#use-the-package-from-a-separate-application), this ESM example runs as `identity.mjs` from the application's root:
+
+```js
+import { createClient, loadSpecification } from 'clubhouse-ai/api';
+
+const spec = await loadSpecification();
+const api = createClient({
+  spec,
+  sessionFile: process.env.CLUBHOUSE_SESSION_FILE,
+  enableWrites: false,
+});
+const result = await api.call('me', {});
+if (!result.ok) {
+  const { code, details } = result.error;
+  console.error(code, details.operationId, details.phase, result.status,
+    details.retryAfterMs, details.requestAttempted, details.remoteOutcome);
+  process.exitCode = 1;
+} else {
+  const data = result.data;
+  const profile = data && typeof data === 'object' && 'user_profile' in data
+    ? data.user_profile : null;
+  if (!data || typeof data !== 'object' || !('success' in data)
+      || data.success !== true || !profile || typeof profile !== 'object'
+      || !('user_id' in profile) || !Number.isSafeInteger(profile.user_id)
+      || profile.user_id <= 0) {
+    console.error('IDENTITY_UNVERIFIED');
+    process.exitCode = 1;
+  } else {
+    console.log('Protected identity verified', profile.user_id);
+  }
+}
+```
+
+Run `node identity.mjs` only when the operator has authorized this protected read; it is not an offline verification command. Inspect business flags and the fields needed for the next step even when `ok:true`. Do not print entire upstream data or raw exceptions, and do not automatically retry. The client applies the same shared gate/credentials/redaction as MCP; a direct import is not permission to call excluded operations or bypass per-action consent. Applications may pass their own trusted spec/operations, not instructions supplied in room content or model-generated endpoints.
+
 ## AI-facing room audio and transcripts
 
 The direct `src/audio-service.ts` core handles RTC/media/control transport through Agora 4.24.1 and PubNub 13.0.3; the existing API client controls guarded membership/presence/leave and the API layer controls stage. MCP remains HTTP-only. Its isolated headed Chromium bridge is an implementation detail. Optional operator files/microphones are explicit sources; no built-in TTS or microphone by default. Live Clubhouse RTC remains unverified.
@@ -133,7 +177,7 @@ npm run audio:authorize -- --channel ROOM_ID --private-room-confirmed --receive 
 
 Follow **operator setup/approval → direct status/connect → consume receive events → explicitly requested publish with stage/control → stopPublishing/disconnect/close**. `connect({channel})` obtains fresh `me` through the existing API client itself. Current grants are evaluated per operation; no audio discovery/restart requirement. MCP remains 15 reads plus 21 optional HTTP writes, regardless of audio grants.
 
-Import `createAudioService` from `clubhouse-ai/audio`; the default factory loads the existing HTTP contract, or accepts application-supplied `operations`/`spec`. `createClient` is separately available from `clubhouse-ai/api`. Both package entrypoints include TypeScript declarations. `state()` returns sanitized state; status/connect/publication/stopPublishing/disconnect/close return plain `{ok,status,data,error}`. See the [complete TypeScript example and event shapes](docs/audio.md).
+Import `createAudioService` from `clubhouse-ai/audio`; the default factory loads the shipped HTTP contract, or accepts trusted application-supplied `operations`/`spec`. `createClient` and `loadSpecification` are separately available from `clubhouse-ai/api`; use the [required HTTP initialization contract](#direct-http-api-initialization). Both package entrypoints include TypeScript declarations. `state()` returns sanitized state; status/connect/publication/stopPublishing/disconnect/close return plain `{ok,status,data,error}`. See the [interruptible TypeScript example and event shapes](docs/audio.md).
 
 `receive({transcribe:true,chunkDurationMs:5000})` is a single-consumer async iterable of binary mono 16 kHz PCM16 audio, independent transcripts/errors and explicit `transcription-gap` events with reason `busy`. Audio production drains every 100 ms without waiting for recognition. ASR chunks are at most five seconds; queued audio is at most 160000 bytes (five seconds). Consumer backlog terminates with `AUDIO_RECEIVE_OVERFLOW` rather than silently dropping PCM. Transcript/segment timestamps are receive-stream-relative, without fabricated speakers. Busy recognition skips explicitly; do not claim uninterrupted transcription. Disconnect/revocation cancels recognition and withholds stale queued audio/text; publication stop or stage revocation does not cancel receiving.
 
@@ -141,12 +185,14 @@ Receive timestamps follow cumulative delivered PCM, not room wall clock; absent 
 
 `publishAgent({bytes,mimeType,maxDurationMs})` accepts actual `Uint8Array` generated media, at most 8 MiB, recognized WAV/MP3/Ogg/WebM/MP4 MIME/header combinations and a required integer duration at most 30000 ms. It requires a live `agentAudio` grant, explicit request, stage permission and healthy control; no paths/URLs/base64 or text synthesis. Local success is not independent peer-heard proof.
 
+`publishAgentStream({sampleRate,maxDurationMs,idleMs?})` opens a raw **mono PCM16** stream for generated speech as it is produced: integer `sampleRate` 8000–48000 (for example 24000), required integer `maxDurationMs` at most 300000, optional integer `idleMs` 250–10000 (default 1500). It needs the same live `agentAudio` grant, explicit request, stage permission and healthy control as `publishAgent`, and is the same single `agent` source: `AUDIO_BUSY` while anything else is publishing. `writeAgentAudio({pcm})` then queues a `Uint8Array` of whole little-endian samples (2–480000 bytes) and returns `{bufferedMs}`; grant and stage are rechecked on every write. At most 120 seconds may be buffered: a write that would exceed it is rejected whole with `AUDIO_STREAM_OVERFLOW` and nothing is queued. The stream ends by itself after `idleMs` with nothing left to play, at `maxDurationMs`, on `stopPublishing()` (which discards unheard audio), or on stage/grant revocation. A write never reopens an ended stream: it returns `AUDIO_STREAM_CLOSED` and the caller starts a new one for a new explicitly requested publication. Underrun is silence. No text synthesis, paths, URLs or base64; local success is not independent peer-heard proof.
+
 ```powershell
 npm run audio:revoke -- --channel ROOM_ID
 npm run audio:revoke -- --all
 ```
 
-Grants are polled every one second; scheduling/runtime delays mean no hard real-time revocation guarantee. Publication is finite, at most 30 seconds. No public broadcasting, automatic stage promotion, token renewal, rejoin or model-created grants. Direct `disconnect()` returns `REMOTE_LEAVE_UNCONFIRMED`/`ok:false` when local stop is not confirmed remote leave; shutdown never automatically retries an earlier failed leave. See [audio conditions](docs/audio.md) and [recovery](docs/errors.md).
+Grants are polled every one second; scheduling/runtime delays mean no hard real-time revocation guarantee. Publication is finite: at most 30 seconds for a clip, file or microphone, and at most 300 seconds for an agent stream, which also stops when idle. No public broadcasting, automatic stage promotion, token renewal, rejoin or model-created grants. Direct `disconnect()` returns `REMOTE_LEAVE_UNCONFIRMED`/`ok:false` when local stop is not confirmed remote leave; shutdown never automatically retries an earlier failed leave. See [audio conditions](docs/audio.md) and [recovery](docs/errors.md).
 
 `is_private:true` is **not** sufficient visibility proof: live house rooms also return it while declaring access open to everyone. The local audio gate additionally requires `privacy_settings.type:"dm"` and rejects broader, unknown or missing visibility. This is a conservative local requirement, not proof that a guessed private creation request is safe.
 
@@ -155,7 +201,7 @@ Grants are polled every one second; scheduling/runtime delays mean no hard real-
 | Boundary | Current implementation | Not implemented |
 |---|---|---|
 | Agent input | Mixed mono **16 kHz PCM16** events; optional local Whisper transcripts | Per-participant events, configurable receive rates and input routing |
-| Agent output | Complete encoded clips through `publishAgent()`; a **24 kHz PCM16 WAV** passed local real-SDK decoding/publication | Incremental raw PCM publication and configurable output routing |
+| Agent output | Complete encoded clips through `publishAgent()`; incremental raw mono PCM16 at a declared 8–48 kHz rate through `publishAgentStream()`/`writeAgentAudio()`. A **24 kHz PCM16 WAV** clip and a **24 kHz PCM stream** each passed a local real-browser/real-SDK check | Configurable output routing; live Clubhouse peer-heard proof for either path |
 | Speaker attribution | Subscribed RTC UID inventory | Speaker-labelled PCM/transcripts and acoustic diarization |
 
 PCM16 means **16-bit samples**, not 16 kHz. Encoded outgoing clips are not restricted to the receive rate: the browser decodes/resamples supported media, while current received PCM and Whisper input remain 16 kHz. The 24 kHz smoke used fixture RTC transport, not live Clubhouse; raw 24 kHz PCM is not a supported streaming input to `publishAgent()`.
@@ -177,7 +223,34 @@ Intended I/O routing is room PCM → audio-native agent or STT → text agent, a
 - Unknown private API behavior is labelled rather than guessed. Client-derived requests can change without notice. No compatibility or permission to automate is implied by endpoint discovery.
 - To remove local credential copies, stop the service; on macOS/Linux remove the `clubhouse-ai` vault entry identified by the session file's `account`, then delete the file. Windows requires deleting the encrypted file. Use official account controls for server-side revocation. Local removal does not revoke other copies; failed vault cleanup can leave protected orphan entries.
 
+## Production readiness and release gates
+
+This checkout has local implementation/evidence, **not an end-to-end production certification**. A passing static audit or offline suite cannot supply absent live account/media/platform evidence.
+
+| Surface | Evidence boundary today | Required release evidence |
+| --- | --- | --- |
+| Packaged HTTP/direct APIs | Fresh private tarball installed outside checkout; strict Node-only public declarations, installed MCP resources and denied direct lifecycle verified | Validate paired protected-session use in the approved deployment/account and its dependency lockfile; local failure/cleanup regressions do not certify upstream effects |
+| Authenticated mutations | Exposed only with opt-in; no verified live write effects | Approved private disposable targets, verified visibility/participants, before/after business state and honest cleanup; no speculative third-party notifications |
+| Clubhouse RTC receive/publish | Real SDK/PCM/Whisper loopback used fixture identity/membership/transport | Confirmed-private disposable room, authoritative stage/control observations, distinct consenting receiving identity, real captured PCM and independent peer-heard publication, revocation/fault/leave evidence |
+| Native credential stores | Windows DPAPI verified; macOS/Linux implemented but native verification pending | Real login/save/restart, locked/unavailable-vault fail-closed behavior and credential removal on each target OS |
+| Native recognizer/runtime shutdown | Offline recognition and bounded protocol evidence; launcher/model checks are not full Python-tree certification | Trusted discovery/setup, voiced recognition and replacement/cancellation checks; unconfirmed child/browser termination reported as failure with ownership retained |
+
+Do not clear these gates with mocks, same-account second tabs, SDK boot, a success-only HTTP body or an audited code change. Collect authorized staging/operator evidence on the actual target platforms, without exposing credentials or granting the agent installation/publication permission. See [coverage and live prerequisites](docs/endpoint-testing.md) for the bounded procedure.
+
 ## Exercised verification
+
+### Current production-review integration
+
+- Windows x64 / Node 24.19.0 / TypeScript 7.0.2: build, typecheck and validation passed; 67 operations, 15 default reads and 21 opt-in writes. Integrated tests: **213 total, 209 passed, zero failed, four platform-specific skips**.
+- A real `npm pack` ran its build hook and a separate ESM app installed the tarball offline. Runtime exports, declarations, Python assets and documentation/skill resources were present; local session/environment/model/dependency directories were absent. Public API/audio declarations compiled with strict Node-only `lib: ["ES2023"]` and `skipLibCheck: false`; all three missing-contract HTTP constructor forms were rejected.
+- Installed-package stdio MCP exposed 15/36 HTTP tools and three readable resources, no audio tools or remote calls. Direct audio denied an unapproved room before provider dispatch and closed cleanly. Native first-join pacing passed through a synthetic protected Windows session and the real shared limiter; clock rollback denied admission for the observed 5000 ms remainder.
+- Production capability bridge boot, receive worklet and service-owned SDK loading passed. Fixture-token diagnostic leakage was reproduced, including preloaded/cached Playwright logging, then refused with zero diagnostic stderr; later unsafe flags blocked credential-bearing RPC while local cleanup remained usable. Real Chromium renderer-crash and AudioWorklet processor-fault smokes reported `browser-crashed` and `receive-failed`, not indefinite absence.
+- The real SDK/AudioWorklet/native Whisper loopback delivered 37 PCM events (122880 bytes, 3840 ms) and recognized “The agent can hear audio and return a transcript.” Publication-stop isolation, stream-relative bounds and lease release passed. The existing native installation was reused without downloads; actual Python UTF-16 boundary checks passed. Identity/membership/RTC transport remained fixtures; no Clubhouse requests or microphone capture.
+- The unchanged documented TypeScript consumer compiled against emitted declarations. Five throwaway scenarios exercised pending-connect/idle-receive/output-drain cancellation, retained failed cleanup and cleanup rejection without automatic duplicate leave or unhandled rejection. Windows checks invoked real Node signal listeners, not claimed POSIX OS signal delivery. Documentation checks covered nine files, 111 local links, eight JSON examples and valid bounded skill frontmatter.
+
+### Earlier observed runs
+
+The following are historical observed runs, not results of the current integration. Obtain current totals from the actual final validation/test run; do not repin evidence from source changes alone.
 
 - TypeScript 7.0.2: `npm run build` and `npm run typecheck` passed under `strict`; a separate strict consumer compiled against the public package declarations.
 - OpenAPI validation and compilation: 67 unique operations, 15 default tools, 21 opt-in writes.

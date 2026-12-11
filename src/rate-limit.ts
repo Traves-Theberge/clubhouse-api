@@ -340,12 +340,12 @@ export function createRateLimiter({ stateFile = join(homedir(), '.clubhouse-ai',
       const currentTime = timeNow();
       const state = await readState(file, currentTime, true);
       const time = advance(state, currentTime);
-      const delay = waitRequired(state, policy, write, time);
+      const delay = waitRequired(state, policy, write, time) + time - currentTime;
       if (delay > 0) {
         await save(state, ownership);
         await ownership.retire();
         owned = false;
-        return failure('RATE_LIMITED', delay + time - currentTime);
+        return failure('RATE_LIMITED', delay);
       }
       state.starts.push(time);
       state.lastStart = time;

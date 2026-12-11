@@ -1,9 +1,10 @@
-import { AudioRuntimeError, safeAudioError, validateConnection, validateFile, validateAgent, duration, isRecord, isAudioState, isReceiveFrames } from './media-engine.js';
-import type { AudioMediaState, AudioRuntime, AudioRuntimeOptions, AudioLifecycleCallback, AudioNotify, AudioEvent, AudioBridge, AudioBridgeMethod, ControlClient, ControlConfiguration, ControlListener, ReceiveFrames } from './media-types.js';
+import { AudioRuntimeError, safeAudioError, validateConnection, validateFile, validateAgent, validateStream, validateStreamWrite, duration, isRecord, isAudioState, isReceiveFrames, isStreamWrite } from './media-engine.js';
+import type { AudioMediaState, AudioRuntime, AudioRuntimeOptions, AudioLifecycleCallback, AudioNotify, AudioEvent, AudioBridge, AudioBridgeMethod, ControlClient, ControlConfiguration, ControlListener, ReceiveFrames, StreamWrite } from './media-types.js';
 
 export const disconnectedState = (): AudioMediaState => ({ connected: false, publishing: false, source: null, canPublish: false, remoteAudioUsers: [], permissionState: 'disconnected' });
 const PUBLIC_SUBSCRIBE_KEY = 'sub-c-a4abea84-9ca3-11ea-8e71-f2b83ac9263d';
 const NO_RETRY = Object.freeze({ shouldRetry: () => false, getDelay: () => 0, validate() {} });
+const DISCONNECT_REASONS: Readonly<Record<string, true>> = { 'browser-closed': true, 'browser-crashed': true, 'rtc-disconnected': true, 'rtc-reconnecting': true, 'rtc-uid-banned': true, 'rtc-token-expired': true, 'rtc-shutdown-failed': true, 'receive-failed': true, 'control-disconnected': true };
 
 export interface AudioControllerOptions extends AudioRuntimeOptions {
   createBridge(notify: AudioNotify): Promise<AudioBridge>;
@@ -14,7 +15,8 @@ export function createAudioController({ createBridge, createPubNub, onPermission
   let bridge: AudioBridge | null = null, control: ControlClient | null = null, cache = disconnectedState(), connecting = false;
   let generation = 0, controlReady = false, needsReconnect = false, speaker = false, userId: number | undefined, topics: string[] = [];
   let pendingSubscriptionReject: ((error: AudioRuntimeError) => void) | null = null, pendingSubscriptionTimer: NodeJS.Timeout | undefined;
-  const state = () => ({ ...cache, remoteAudioUsers: [...cache.remoteAudioUsers], publishing: cache.publishing && controlReady && speaker && !needsReconnect, source: controlReady && speaker && !needsReconnect ? cache.source : null, canPublish: cache.canPublish && controlReady && speaker && !needsReconnect });
+  let disconnecting: Promise<AudioMediaState> | null = null;
+  const state = () => ({ ...cache, remoteAudioUsers: [...cache.remoteAudioUsers], canPublish: cache.canPublish && controlReady && speaker && !needsReconnect });
   function callback(fn: AudioLifecycleCallback | undefined, reason: string) { try { const result = fn?.({ reason }); Promise.resolve(result).catch(() => {}); } catch {} }
   function closeControl() {
     controlReady = false;
@@ -31,35 +33,53 @@ export function createAudioController({ createBridge, createPubNub, onPermission
     else if (event.type === 'disconnected') {
       if (needsReconnect) return;
       needsReconnect = true;
-      cache = { ...cache, connected: false, publishing: false, source: null, canPublish: false, permissionState: 'reconnect-required' };
+      cache = { ...cache, connected: false, canPublish: false, permissionState: 'reconnect-required' };
       closeControl();
-      callback(onDisconnected, 'audio-disconnected');
+      callback(onDisconnected, DISCONNECT_REASONS[event.reason] === true ? event.reason : 'transport-disconnected');
     }
   }
   function invoke(method: 'readFrames', input?: unknown): Promise<ReceiveFrames>;
-  function invoke(method: Exclude<AudioBridgeMethod, 'readFrames' | 'invalidate'>, input?: unknown): Promise<AudioMediaState>;
+  function invoke(method: 'writeAgentAudio', input?: unknown): Promise<StreamWrite>;
+  function invoke(method: Exclude<AudioBridgeMethod, 'readFrames' | 'writeAgentAudio' | 'invalidate'>, input?: unknown): Promise<AudioMediaState>;
   async function invoke(method: AudioBridgeMethod, input?: unknown) {
-    if (!bridge) throw new AudioRuntimeError('AUDIO_NOT_CONNECTED');
+    const media = bridge, ticket = generation;
+    if (!media) throw new AudioRuntimeError('AUDIO_NOT_CONNECTED');
     try {
-      const result = await bridge.call(method, input);
+      const result = await media.call(method, input);
+      if (ticket !== generation || media !== bridge) throw new AudioRuntimeError('AUDIO_CANCELLED');
       if (method === 'readFrames') {
         if (!isReceiveFrames(result)) throw new AudioRuntimeError('AUDIO_RECEIVE_FAILED');
         return result;
       }
+      if (method === 'writeAgentAudio') {
+        if (!isStreamWrite(result)) throw new AudioRuntimeError('AUDIO_PUBLISH_FAILED');
+        return result;
+      }
       if (!isAudioState(result)) throw new AudioRuntimeError('AUDIO_CONNECT_FAILED');
+      cache = result;
       return result;
     }
-    catch (error) { throw safeAudioError(error, method.startsWith('publish') ? 'AUDIO_PUBLISH_FAILED' : 'AUDIO_CONNECT_FAILED', { component: 'browser-bridge', phase: method }); }
+    catch (error) {
+      if (ticket !== generation || media !== bridge) throw new AudioRuntimeError('AUDIO_CANCELLED');
+      throw safeAudioError(error, method.startsWith('publish') || method === 'writeAgentAudio' ? 'AUDIO_PUBLISH_FAILED' : 'AUDIO_CONNECT_FAILED', { component: 'browser-bridge', phase: method });
+    }
   }
   function loseControl() {
     if (needsReconnect) return;
     needsReconnect = true;
-    cache = { ...cache, connected: false, publishing: false, source: null, canPublish: false, permissionState: 'reconnect-required' };
+    cache = { ...cache, connected: false, canPublish: false, permissionState: 'reconnect-required' };
     const media = bridge;
     closeControl();
     pendingSubscriptionReject?.(new AudioRuntimeError('AUDIO_CONNECT_FAILED', { component: 'pubnub', phase: 'control-subscribe', reason: 'control-subscription-failed' }));
     if (media) void media.call('invalidate', 'control-disconnected').catch(() => {});
     callback(onDisconnected, 'control-disconnected');
+  }
+  function updatePermission(input: unknown) {
+    const media = bridge, ticket = generation;
+    if (!media) return;
+    void invoke('setPermission', input).catch(() => {
+      if (ticket === generation && media === bridge) loseControl();
+    });
   }
   function controlMessage(event: Parameters<ControlListener['message']>[0]) {
     if (!controlReady || needsReconnect || !topics.includes(event.channel)) return;
@@ -74,25 +94,33 @@ export function createAudioController({ createBridge, createPubNub, onPermission
     if (message.action === 'add_speaker' || message.action === 'join_channel') {
       if (message.action === 'join_channel' && profile?.is_speaker !== true) return;
       speaker = true;
-      if (bridge && cache.connected) void invoke('setPermission', true).catch(loseControl);
+      if (bridge && cache.connected) updatePermission(true);
     } else if (message.action === 'remove_speaker' || message.action === 'uninvite_speaker') {
       speaker = false;
-      cache = { ...cache, canPublish: false, publishing: false, source: null, permissionState: 'audience' };
-      if (bridge) void invoke('setPermission', { canPublish: false, revoked: true }).catch(loseControl);
+      cache = { ...cache, canPublish: false, permissionState: 'audience' };
+      updatePermission({ canPublish: false, revoked: true });
     }
     // invite_speaker is intentionally NOT permission to publish.
   }
   async function connect(input: unknown) {
     validateConnection(input);
-    if (bridge || control || connecting || needsReconnect) throw new AudioRuntimeError('AUDIO_BUSY');
+    if (bridge || control || connecting || disconnecting || needsReconnect) throw new AudioRuntimeError('AUDIO_BUSY');
     connecting = true;
     const ticket = ++generation;
     userId = input.userId;
     topics = [`channel_all.${input.channel}`, `channel_user.${input.channel}.${input.userId}`];
-    speaker = input.initialUsers.some((user) => user.user_id === userId && user.is_speaker === true);
+    // The HTTP snapshot predates subscription and cannot prove current stage permission.
+    speaker = false;
     try {
-      bridge = await createBridge((event) => receiveEvent(event, ticket));
-      if (ticket !== generation) throw new AudioRuntimeError('AUDIO_CANCELLED');
+      const created = await createBridge((event) => receiveEvent(event, ticket));
+      if (ticket !== generation) {
+        // A prior disconnect may have captured no bridge while startup was pending.
+        try { await disconnecting; } catch {}
+        bridge = created;
+        await disconnect();
+        throw new AudioRuntimeError('AUDIO_CANCELLED');
+      }
+      bridge = created;
       control = createPubNub({ subscribeKey: PUBLIC_SUBSCRIBE_KEY, userId: String(userId), authKey: input.pubnubToken,
         origin: 'clubhouse.pubnubapi.com', ssl: true, restore: false, autoNetworkDetection: true,
         enableEventEngine: true, maintainPresenceState: false, suppressLeaveEvents: true,
@@ -112,33 +140,53 @@ export function createAudioController({ createBridge, createPubNub, onPermission
       await subscribed;
       clearTimeout(pendingSubscriptionTimer); pendingSubscriptionTimer = undefined; pendingSubscriptionReject = null;
       if (ticket !== generation || needsReconnect || !controlReady) throw new AudioRuntimeError('AUDIO_CANCELLED');
-      // Role remains audience until BOTH trusted initial stage and control subscription are known.
+      // Only authoritative self stage events observed after subscription enable publication.
       await invoke('connect', { channel: input.channel, userId, rtcToken: input.rtcToken, initialUsers: [] });
       if (ticket !== generation || needsReconnect || !controlReady) throw new AudioRuntimeError('AUDIO_CANCELLED');
-      cache = await invoke('setPermission', speaker);
+      await invoke('setPermission', speaker);
       return state();
-    } catch (error) { await disconnect(); throw safeAudioError(error, 'AUDIO_CONNECT_FAILED', { component: 'pubnub', phase: 'control-subscribe' }); }
+    } catch (error) {
+      if (ticket === generation) await disconnect();
+      throw safeAudioError(error, 'AUDIO_CONNECT_FAILED', { component: 'pubnub', phase: 'control-subscribe' });
+    }
     finally { connecting = false; }
   }
   function assertPublishing() {
-    if (!state().connected || needsReconnect) throw new AudioRuntimeError('AUDIO_NOT_CONNECTED');
-    if (!state().canPublish) throw new AudioRuntimeError('AUDIO_PERMISSION_REQUIRED');
+    if (!cache.connected || needsReconnect) throw new AudioRuntimeError('AUDIO_NOT_CONNECTED');
+    if (!cache.canPublish || !controlReady || !speaker) throw new AudioRuntimeError('AUDIO_PERMISSION_REQUIRED');
   }
-  async function publishFile(input: unknown) { validateFile(input); assertPublishing(); cache = await invoke('publishFile', input); return state(); }
-  async function publishAgent(input: unknown) { validateAgent(input); assertPublishing(); cache = await invoke('publishAgent', input); return state(); }
-  async function publishMicrophone(input: unknown) { duration(isRecord(input) ? input.maxDurationMs : undefined); assertPublishing(); cache = await invoke('publishMicrophone', input); return state(); }
-  async function stopPublishing() { if (bridge) cache = await invoke('stopPublishing'); return state(); }
+  async function publishFile(input: unknown) { validateFile(input); assertPublishing(); await invoke('publishFile', input); return state(); }
+  async function publishAgent(input: unknown) { validateAgent(input); assertPublishing(); await invoke('publishAgent', input); return state(); }
+  async function publishMicrophone(input: unknown) { duration(isRecord(input) ? input.maxDurationMs : undefined); assertPublishing(); await invoke('publishMicrophone', input); return state(); }
+  async function publishAgentStream(input: unknown) { validateStream(input); assertPublishing(); await invoke('publishAgentStream', input); return state(); }
+  async function writeAgentAudio(input: unknown) {
+    validateStreamWrite(input); assertPublishing();
+    return invoke('writeAgentAudio', { data: Buffer.from(input.pcm.buffer, input.pcm.byteOffset, input.pcm.byteLength).toString('base64') });
+  }
+  async function stopPublishing() { if (bridge) await invoke('stopPublishing'); return state(); }
   async function readFrames(input: { maxDurationMs?: number } = {}) { duration(input.maxDurationMs ?? 1000, 5000); return invoke('readFrames', input); }
   async function disconnect() {
+    if (disconnecting) return disconnecting;
     ++generation;
     clearTimeout(pendingSubscriptionTimer); pendingSubscriptionTimer = undefined;
     pendingSubscriptionReject?.(new AudioRuntimeError('AUDIO_CANCELLED')); pendingSubscriptionReject = null;
     closeControl();
-    const media = bridge; bridge = null;
-    try { await media?.call('disconnect'); } catch {}
-    try { await media?.close(); } catch {}
-    cache = disconnectedState(); needsReconnect = false; speaker = false;
-    return state();
+    const media = bridge;
+    disconnecting = (async () => {
+      try { await media?.call('disconnect'); } catch {}
+      let closed = !media;
+      try { await media?.close(); closed = true; } catch {}
+      if (!closed) {
+        // Even a stopped engine leaves browser/server cleanup owned until termination succeeds.
+        needsReconnect = true; speaker = false;
+        cache = { ...cache, connected: true, canPublish: false, permissionState: 'reconnect-required' };
+        throw new AudioRuntimeError('AUDIO_DISCONNECT_FAILED');
+      }
+      bridge = null;
+      cache = disconnectedState(); needsReconnect = false; speaker = false;
+      return state();
+    })();
+    try { return await disconnecting; } finally { disconnecting = null; }
   }
-  return { connect, state, readFrames, publishFile, publishAgent, publishMicrophone, stopPublishing, disconnect };
+  return { connect, state, readFrames, publishFile, publishAgent, publishMicrophone, publishAgentStream, writeAgentAudio, stopPublishing, disconnect };
 }

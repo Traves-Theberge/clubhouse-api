@@ -3,6 +3,7 @@ import { loadSpecification, compileContract } from './contract.js';
 import { createClient } from './client.js';
 import { LocalError } from './session.js';
 import { actionableError } from './errors.js';
+import { login } from './login.js';
 import type { ClientOptions } from './client.js';
 import type { OpenApiSpecification } from './contract.js';
 
@@ -18,7 +19,6 @@ export async function status(options: StatusOptions = {}) {
 
 export async function runCli(command: string | undefined): Promise<void> {
   if (command === 'login') {
-    const { login } = await import('./login.js');
     const result = await login({ notify: (message) => process.stderr.write(`${message}\n`) });
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     return;

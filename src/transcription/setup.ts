@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { chmod, lstat, mkdir, readdir, realpath, rename, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { acquireLocalLease } from '../rate-limit.js';
 import type { LocalLease } from '../rate-limit.js';
@@ -71,25 +71,52 @@ function run(program: string, args: string[], { timeoutMs, capture = false, envi
     });
   });
 }
-async function probe(program: string, prefix: string[] = []): Promise<string> {
-  const data: unknown = JSON.parse(await run(program, [...prefix, '-I', '-c', PROBE], { timeoutMs: 30_000, capture: true }));
+async function probe(program: string): Promise<string> {
+  // Every candidate must be an already-vetted absolute executable, never a
+  // bare PATH name or a launcher which chooses another interpreter to execute.
+  await assertTrustedPython(program);
+  const data: unknown = JSON.parse(await run(program, ['-I', '-c', PROBE], { timeoutMs: 30_000, capture: true }));
   if (!object(data) || !absoluteLocalPath(data.python) || !unknownArray(data.version) || data.version.length !== 2
     || data.version[0] !== 3 || typeof data.version[1] !== 'number' || !Number.isInteger(data.version[1]) || data.version[1] < 9 || data.bits !== 64) throw setupError('TRANSCRIPTION_SETUP_INVALID');
   const python = await realpath(data.python);
-  await assertTrustedPython(python);
+  if (process.platform === 'win32' ? python.toLowerCase() !== program.toLowerCase() : python !== program) throw setupError('TRANSCRIPTION_SETUP_INVALID');
   return python;
+}
+async function resolveInstalledExecutable(program: string): Promise<string> {
+  for (const entry of (process.env.PATH ?? '').split(delimiter)) {
+    if (!absoluteLocalPath(entry)) continue;
+    const candidate = join(entry, process.platform === 'win32' ? `${program}.exe` : program);
+    try {
+      return await realpath(candidate);
+    } catch (error) {
+      if (errorCode(error) !== 'ENOENT') throw error;
+    }
+  }
+  throw setupError('TRANSCRIPTION_SETUP_INVALID');
 }
 async function choosePython(python: string | undefined): Promise<string> {
   if (python !== undefined) {
     if (!absoluteLocalPath(python)) throw setupError('TRANSCRIPTION_SETUP_INVALID');
     python = resolve(python);
-    await assertTrustedPython(python);
     return probe(python);
   }
-  // Only inspect already installed executables; no uv/py install or download command.
-  const candidates: [string, string[]][] = process.platform === 'win32' ? [['py', ['-3']], ['python', []], ['python3', []]] : [['python3', []], ['python', []]];
-  for (const [program, prefix] of candidates) {
-    try { return await probe(program, prefix); } catch { /* Discovery may try a different installed executable, never rerun setup. */ }
+  // Enumerate a trusted Windows launcher without asking it to execute Python.
+  // Each reported interpreter is independently vetted before its own probe.
+  if (process.platform === 'win32') {
+    try {
+      const launcher = await resolveInstalledExecutable('py');
+      await assertTrustedPython(launcher);
+      const inventory = await run(launcher, ['-0p'], { timeoutMs: 30_000, capture: true });
+      for (const line of inventory.split(/\r?\n/u)) {
+        const match = /^\s*-(?:V:)?3[\w.-]*\s+(?:\*\s+)?(.+?)\s*$/u.exec(line);
+        if (!match || !absoluteLocalPath(match[1])) continue;
+        try { return await probe(await realpath(match[1])); } catch { /* Inspect another installed candidate, never install it. */ }
+      }
+    } catch { /* Continue with already installed PATH candidates only. */ }
+  }
+  for (const program of process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']) {
+    try { return await probe(await resolveInstalledExecutable(program)); }
+    catch { /* Discovery may inspect a different installed executable, never rerun setup. */ }
   }
   throw setupError('TRANSCRIPTION_SETUP_INVALID');
 }

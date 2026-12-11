@@ -14,7 +14,7 @@ export interface TranscriptionResult {
   backend: 'local-whisper'; model: 'base'; language: string | null; text: string; segments: TranscriptionSegment[];
 }
 export interface TranscriptionState {
-  configured: boolean; backend: 'local-whisper'; model: 'base' | null; busy: boolean; errorCode?: TranscriptionErrorCode;
+  configured: boolean; backend: 'local-whisper'; model: 'base' | null; busy: boolean; stopping?: boolean; errorCode?: TranscriptionErrorCode;
 }
 export interface LocalTranscriber {
   state(): TranscriptionState;
@@ -35,6 +35,7 @@ export interface RecognizerOptions {
 }
 interface Worker {
   child: WorkerChild; ready: boolean; stopping: boolean; buffer: Buffer; outputBytes: number;
+  stopPromise?: Promise<void>; stopFailed?: boolean;
 }
 interface Pending {
   id: string; pcm: string | null; durationMs: number; sent: boolean; timer: NodeJS.Timeout;
@@ -95,7 +96,8 @@ function result(message: unknown, durationMs: number): TranscriptionResult {
 export function createRecognizer({ configuration = null, configurationError = null, spawnWorker = startWorker, timeoutMs = TIMEOUT_MS }: RecognizerOptions = {}): LocalTranscriber {
   let current: Worker | null = null, pending: Pending | null = null, closed = false;
   const state = (): TranscriptionState => ({ configured: !!configuration, backend: 'local-whisper', model: configuration ? 'base' : null,
-    busy: !!pending, ...(configurationError ? { errorCode: configurationError.code } : {}) });
+    busy: !!pending, ...(current?.stopping ? { stopping: true } : {}),
+    ...(configurationError ? { errorCode: configurationError.code } : current?.stopFailed ? { errorCode: 'TRANSCRIPTION_STOP_FAILED' as const } : {}) });
   function settle(error: TranscriptionError | null, value?: TranscriptionResult): void {
     const operation = pending;
     if (!operation) return;
@@ -105,19 +107,29 @@ export function createRecognizer({ configuration = null, configurationError = nu
   }
   function stop(error: TranscriptionError): Promise<void> {
     const worker = current;
-    current = null;
     settle(error);
     if (!worker) return Promise.resolve();
+    if (worker.stopPromise) return worker.stopPromise;
     worker.stopping = true;
-    return new Promise<void>((resolveStop) => {
-      if (worker.child.exitCode !== null && worker.child.exitCode !== undefined) { resolveStop(); return; }
-      const timer = setTimeout(resolveStop, 2000);
-      timer.unref?.();
-      worker.child.once('close', () => { clearTimeout(timer); resolveStop(); });
-      try { worker.child.stdin.destroy(); worker.child.kill('SIGKILL'); } catch { clearTimeout(timer); resolveStop(); }
+    worker.stopPromise = new Promise<void>((resolveStop, rejectStop) => {
+      let settled = false;
+      const unconfirmed = () => {
+        if (settled) return;
+        settled = true; clearTimeout(timer); worker.stopFailed = true;
+        rejectStop(new TranscriptionError('TRANSCRIPTION_STOP_FAILED'));
+      };
+      const timer = setTimeout(unconfirmed, 2000);
+      worker.child.once('close', () => { settled = true; clearTimeout(timer); resolveStop(); });
+      try {
+        worker.child.stdin.destroy();
+        // A false return can mean exit is already underway; only close confirms
+        // that termination completed. Keep ownership while waiting for it.
+        worker.child.kill('SIGKILL');
+      } catch { unconfirmed(); }
     });
+    return worker.stopPromise;
   }
-  function fail(code: TranscriptionErrorCode): void { void stop(new TranscriptionError(code)); }
+  function fail(code: TranscriptionErrorCode): void { void stop(new TranscriptionError(code)).catch(() => {}); }
   function send(worker: Worker): void {
     if (!pending || worker !== current || !worker.ready || pending.sent) return;
     pending.sent = true;
@@ -177,6 +189,7 @@ export function createRecognizer({ configuration = null, configurationError = nu
     }
     if (configurationError) throw configurationError;
     if (!configuration) throw new TranscriptionError('TRANSCRIPTION_NOT_CONFIGURED');
+    if (current?.stopping) throw new TranscriptionError('TRANSCRIPTION_STOP_FAILED');
     if (pending) throw new TranscriptionError('TRANSCRIPTION_BUSY');
     return new Promise<TranscriptionResult>((resolvePromise, reject) => {
       pending = { id: randomUUID(), pcm: Buffer.from(input.pcm.buffer, input.pcm.byteOffset, input.pcm.byteLength).toString('base64'),

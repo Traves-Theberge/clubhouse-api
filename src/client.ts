@@ -1,5 +1,6 @@
 import { BASE_URL, WEB_VERSION, compileContract } from './contract.js';
 import type { CompiledOperation, OpenApiSpecification, OperationsMap } from './contract.js';
+export { loadSpecification } from './contract.js';
 import { LocalError, loadSession, resolveSessionFile, saveSession } from './session.js';
 import { createRateLimiter } from './rate-limit.js';
 import type { RateLimiter } from './rate-limit.js';
@@ -28,6 +29,11 @@ export interface ClientOptions {
   rateLimiter?: RateLimiter;
   onPrivateResult?: (id: string, data: unknown) => void | Promise<void>;
 }
+/** Native client construction requires a contract; adapters may reuse ClientOptions as overrides. */
+export type ClientConfiguration = ClientOptions & (
+  | { spec: OpenApiSpecification }
+  | { operations: OperationsMap }
+);
 export interface ApiClient {
   operations: OperationsMap;
   enableWrites: boolean;
@@ -167,7 +173,7 @@ export function createClient({
   now = Date.now,
   rateLimiter = createRateLimiter({ now }),
   onPrivateResult,
-}: ClientOptions = {}): ApiClient {
+}: ClientConfiguration): ApiClient {
   if (!(operations instanceof Map)) throw new Error('createClient requires a specification or compiled operations.');
   if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || !Number.isInteger(maxResponseBytes) || maxResponseBytes <= 0) {
     throw new Error('Timeout and response size limits must be positive integers.');

@@ -1,4 +1,5 @@
-import type { AudioBridgeMethod, AudioBridgeResult, AudioEvent, MediaSdk } from './media-types.js';
+import type { AudioBridgeMethod, AudioBridgeResult, AudioEvent } from './media-types.js';
+import type { MediaSdk } from './browser-types.js';
 
 declare global {
   interface Window {

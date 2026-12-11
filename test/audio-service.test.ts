@@ -1,9 +1,16 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { CookieJar } from 'tough-cookie';
+import { BASE_URL, compileContract, loadSpecification } from '../src/contract.js';
+import { saveSession } from '../src/session.js';
+import { forgetProtectedSession } from '../src/protection.js';
+import { acquireLocalLease, createRateLimiter } from '../src/rate-limit.js';
+import { AudioRuntimeError } from '../src/audio/media-engine.js';
 import { createAudioService, type AudioService, type AudioSource, type AgentAudioInput, type ReceiveInput, type FileAudioInput, type ReceiveEvent } from '../src/audio-service.js';
 import { MAX_AUDIO_BYTES, saveAudioPolicy, type AudioPolicy, type AudioGrant } from '../src/audio-policy.js';
 import { TranscriptionError, type PCMInput, type TranscriptionResult } from '../src/transcription.js';
@@ -15,6 +22,7 @@ interface FixtureOptions {
   agentAudio?: boolean; noGrants?: boolean; stage?: boolean; audioLockDir?: string; frames?: unknown[];
   userId?: unknown; joinedUserId?: unknown; joinedChannel?: string; private?: boolean; publicRoom?: boolean; visibilityType?: string | null;
   leaveBlocked?: boolean; meFailure?: ApiEnvelope; joinFailure?: ApiEnvelope; presenceFailure?: ApiEnvelope;
+  disconnectFailure?: boolean;
   onMe?: () => void | Promise<void>; onJoin?: () => void | Promise<void>; onCancel?: () => void | Promise<void>; onRead?: () => void | Promise<void>;
   onPublish?: (source: AudioSource) => void | Promise<void>;
   transcribe?: (input: PCMInput) => Promise<TranscriptionResult>;
@@ -24,6 +32,7 @@ type CounterKey = 'me' | 'joins' | 'leaves' | 'pings' | 'starts' | 'microphone' 
 interface AudioFixture {
   service: AudioService; counters: Record<CounterKey, number>; policy: AudioPolicy; policyFile: string; grant: AudioGrant;
   directory: string; frames: unknown[]; recognitionInputs: PCMInput[]; options: FixtureOptions;
+  streamed: Uint8Array[]; streams: unknown[];
   tickRead(stop?: () => boolean): Promise<void>; save(): Promise<void>; advance(ms: number): void; revokeStage(): void; loseControl(): void;
 }
 function eventOf<K extends ReceiveEvent['type']>(event: ReceiveEvent | undefined, type: K): Extract<ReceiveEvent, { type: K }> {
@@ -55,6 +64,7 @@ async function fixture(t: TestContext, options: FixtureOptions = {}): Promise<Au
   await saveAudioPolicy(policy, policyFile);
   const counters = { me: 0, joins: 0, leaves: 0, pings: 0, starts: 0, microphone: 0, file: 0, agent: 0, stops: 0, reads: 0, transcribers: 0, recognitions: 0, cancels: 0, closes: 0 };
   const frames: unknown[] = [...(options.frames ?? [])], recognitionInputs: PCMInput[] = [];
+  const streamed: Uint8Array[] = [], streams: unknown[] = [];
   let media: AudioMediaState = { connected: false, publishing: false, source: null, canPublish: options.stage !== false, permissionState: options.stage === false ? 'audience' : 'speaker', remoteAudioUsers: [] };
   const service = await createAudioService({
     policyFile, audioLockDir: options.audioLockDir ?? join(directory, 'audio.lock'), now: () => clock,
@@ -109,17 +119,23 @@ async function fixture(t: TestContext, options: FixtureOptions = {}): Promise<Au
     createRuntime(callbacks) {
       hooks = callbacks;
       async function start(source: AudioSource) {
+        if (media.publishing) throw new AudioRuntimeError('AUDIO_BUSY');
         counters[source]++; media.publishing = true; media.source = source;
         await options.onPublish?.(source);
       }
       return {
         state: () => ({ ...media }),
         async connect(input) { assert.equal(input.userId, options.userId ?? 7); counters.starts++; media.connected = true; },
-        async disconnect() { media.connected = false; media.publishing = false; media.source = null; },
+        async disconnect() {
+          if (options.disconnectFailure) throw new AudioRuntimeError('AUDIO_DISCONNECT_FAILED');
+          media.connected = false; media.publishing = false; media.source = null;
+        },
         async stopPublishing() { counters.stops++; media.publishing = false; media.source = null; },
         publishMicrophone: () => start('microphone'),
         publishFile: () => start('file'),
         publishAgent: () => start('agent'),
+        async publishAgentStream(input) { await start('agent'); streams.push(input); },
+        async writeAgentAudio({ pcm }) { streamed.push(pcm); return { bufferedMs: streamed.reduce((total, chunk) => total + chunk.byteLength, 0) / 48 }; },
         async readFrames() { counters.reads++; await options.onRead?.(); return frames.shift() ?? emptyFrames; },
       };
     },
@@ -136,7 +152,7 @@ async function fixture(t: TestContext, options: FixtureOptions = {}): Promise<Au
     assert.fail('The receive producer did not drain on its next interval.');
   }
   return {
-    service, counters, policy, policyFile, grant, directory, frames, recognitionInputs, options, tickRead,
+    service, counters, policy, policyFile, grant, directory, frames, recognitionInputs, options, tickRead, streamed, streams,
     save: () => saveAudioPolicy(policy, policyFile),
     advance: (ms: number) => { clock += ms; },
     revokeStage() { media.canPublish = false; media.permissionState = 'audience'; media.publishing = false; media.source = null; hooks?.onPermissionRevoked?.({ reason: 'stage-permission-revoked' }); },
@@ -557,4 +573,210 @@ test('monitor revokes active publishing source while preserving receiving until 
   assert.equal(f.service.state().connected, true); assert.equal(f.service.state().publishing, false);
   f.grant.receive = false; await f.save(); t.mock.timers.tick(1000);
   await until(() => f.counters.leaves === 1); assert.equal(f.service.state().connected, false);
+});
+
+test('a refused second source preserves the active publication until an explicit stop', async (t) => {
+  const f = await fixture(t, { agentAudio: true }); await f.service.connect({ channel });
+  await f.service.publishMicrophone({ maxDurationMs: 30000 });
+  const refused = await f.service.publishAgent(generated());
+  assert.equal(refused.error?.code, 'AUDIO_BUSY');
+  assert.equal(f.service.state().publishing, true);
+  assert.equal(f.service.state().source, 'microphone');
+  assert.equal(f.counters.agent, 0);
+  assert.equal(f.counters.stops, 0);
+  await f.service.stopPublishing();
+  assert.equal((await f.service.publishAgent(generated())).ok, true);
+});
+
+test('unconfirmed local shutdown retains the OS-user lease until explicit cleanup succeeds', async (t) => {
+  const options: FixtureOptions = { disconnectFailure: true }, f = await fixture(t, options);
+  await f.service.connect({ channel }); await f.service.publishMicrophone({ maxDurationMs: 30000 });
+  const disconnected = await f.service.disconnect();
+  assert.equal(disconnected.error?.code, 'AUDIO_DISCONNECT_FAILED');
+  assert.equal(disconnected.error?.details.context?.localAudioStopped, false);
+  assert.equal((await f.service.connect({ channel })).error?.code, 'AUDIO_BUSY');
+  const competing = await acquireLocalLease({ lockDir: join(f.directory, 'audio.lock') });
+  assert.equal(competing.ok, false);
+  assert.equal(competing.code, 'BUSY');
+  options.disconnectFailure = false;
+  assert.equal((await f.service.disconnect()).ok, true);
+  const recovered = await acquireLocalLease({ lockDir: join(f.directory, 'audio.lock') });
+  assert.equal(recovered.ok, true);
+  if (recovered.ok) await recovered.lease.release();
+});
+
+const nativeSessionTest = (name: string, fn: (t: TestContext) => Promise<void>) => test(name, {
+  skip: process.platform === 'win32' || (['darwin', 'linux'].includes(process.platform) && process.env.CLUBHOUSE_TEST_OS_VAULT === '1')
+    ? false : 'Synthetic protected-session fixtures require an available OS vault.',
+}, fn);
+
+async function nativeConnectionFixture(t: TestContext) {
+  const directory = await mkdtemp(join(tmpdir(), 'clubhouse-audio-native-'));
+  const sessionFile = join(directory, 'session.json'), policyFile = join(directory, 'audio-policy.json');
+  const jar = new CookieJar();
+  await jar.setCookie('fixture_auth=synthetic-session; Path=/; Secure; HttpOnly', BASE_URL);
+  await jar.setCookie('csrftoken=synthetic-csrf; Path=/; Secure', BASE_URL);
+  await saveSession(sessionFile, jar);
+  await saveAudioPolicy({ version: 1, files: [], grants: [{ channel, expiresAt: Date.now() + 60000,
+    privateOnly: true, receive: true, microphone: false, agentAudio: false, fileIds: [] }] }, policyFile);
+  const limiter = createRateLimiter({ stateFile: join(directory, 'http-policy.json') });
+  const calls: { id: string; start: number }[] = [], observedMe = deferred();
+  let media: AudioMediaState = { connected: false, publishing: false, source: null, canPublish: false,
+    remoteAudioUsers: [], permissionState: 'disconnected' };
+  const service = await createAudioService({
+    operations: compileContract(await loadSpecification()), sessionFile, policyFile,
+    audioLockDir: join(directory, 'audio.lock'), rateLimiter: limiter,
+    fetchImpl: async (url) => {
+      const id = new URL(String(url)).pathname.split('/').pop()!;
+      calls.push({ id, start: performance.now() });
+      if (id === 'me') observedMe.resolve();
+      const data = id === 'me' ? { user_profile: { user_id: 7 } }
+        : id === 'join_channel' ? { channel, is_private: true, is_public_room: false, privacy_settings: { type: 'dm' },
+          token: 'synthetic-rtc', pubnub_token: 'synthetic-control', users: [{ user_id: 7, is_speaker: true }] }
+          : { success: true };
+      return new Response(JSON.stringify(data), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+    createRuntime: () => ({
+      state: () => ({ ...media }),
+      async connect() { media = { ...media, connected: true, permissionState: 'audience' }; },
+      async disconnect() { media = { ...media, connected: false, publishing: false }; },
+      async readFrames() { return emptyFrames; },
+      async publishAgent() { throw new AudioRuntimeError('AUDIO_PERMISSION_REQUIRED'); },
+      async publishFile() { throw new AudioRuntimeError('AUDIO_PERMISSION_REQUIRED'); },
+      async publishMicrophone() { throw new AudioRuntimeError('AUDIO_PERMISSION_REQUIRED'); },
+      async stopPublishing() {},
+    }),
+  });
+  t.after(async () => {
+    await service.close();
+    try { await forgetProtectedSession(JSON.parse(await readFile(sessionFile, 'utf8'))); } catch {}
+    await rm(directory, { recursive: true, force: true });
+  });
+  return { service, calls, observedMe, policyFile, limiter };
+}
+
+nativeSessionTest('native connect spaces its first join after protected identity and passes the real shared limiter', async (t) => {
+  const f = await nativeConnectionFixture(t);
+  assert.equal((await f.service.connect({ channel })).ok, true);
+  assert.deepEqual(f.calls.map((call) => call.id), ['me', 'join_channel']);
+  assert.ok(f.calls[1].start - f.calls[0].start >= 3000);
+  assert.equal(f.service.state().membership, 'joined');
+});
+
+nativeSessionTest('closing during native identity spacing prevents join and completes pending connect', async (t) => {
+  const f = await nativeConnectionFixture(t), connecting = f.service.connect({ channel });
+  await f.observedMe.promise;
+  assert.equal((await f.service.close()).ok, true);
+  assert.equal((await connecting).error?.code, 'AUDIO_CANCELLED');
+  assert.deepEqual(f.calls.map((call) => call.id), ['me']);
+});
+
+nativeSessionTest('native connect rechecks receiving authorization after first-attempt spacing', async (t) => {
+  const f = await nativeConnectionFixture(t), connecting = f.service.connect({ channel });
+  await f.observedMe.promise;
+  await saveAudioPolicy({ version: 1, files: [], grants: [] }, f.policyFile);
+  assert.equal((await connecting).error?.code, 'AUDIO_NOT_AUTHORIZED');
+  assert.deepEqual(f.calls.map((call) => call.id), ['me']);
+});
+
+nativeSessionTest('native connect returns denied admission without queueing or retrying identity or join', async (t) => {
+  const f = await nativeConnectionFixture(t), admitted = await f.limiter.acquire();
+  assert.equal(admitted.ok, true);
+  if (!admitted.ok) return;
+  await admitted.lease.finish({ status: 200 });
+  assert.equal((await f.service.connect({ channel })).error?.code, 'RATE_LIMITED');
+  assert.deepEqual(f.calls, []);
+});
+
+// ---- Streaming agent publication ----
+const streamInput = { sampleRate: 24000, maxDurationMs: 60000 };
+const streamPcm = () => Uint8Array.of(1, 0, 2, 0);
+
+test('an agent stream needs the agentAudio grant and stage, then accepts PCM writes and reports the buffer', async (t) => {
+  const denied = await fixture(t); await denied.service.connect({ channel });
+  const refused = await denied.service.publishAgentStream(streamInput);
+  assert.equal(refused.error?.code, 'AUDIO_NOT_AUTHORIZED'); assert.equal(denied.counters.agent, 0);
+  const audience = await fixture(t, { agentAudio: true, stage: false }); await audience.service.connect({ channel });
+  assert.equal((await audience.service.publishAgentStream(streamInput)).error?.code, 'AUDIO_PERMISSION_REQUIRED'); assert.equal(audience.counters.agent, 0);
+
+  const f = await fixture(t, { agentAudio: true }); await f.service.connect({ channel });
+  assert.equal((await f.service.writeAgentAudio({ pcm: streamPcm() })).error?.code, 'AUDIO_STREAM_CLOSED');
+  const started = await f.service.publishAgentStream({ ...streamInput, idleMs: 800 });
+  assert.equal(started.ok, true); assert.equal(started.data?.source, 'agent'); assert.equal(started.data?.publishing, true);
+  assert.deepEqual(f.streams, [{ sampleRate: 24000, maxDurationMs: 60000, idleMs: 800 }]);
+  const pcm = streamPcm();
+  const written = await f.service.writeAgentAudio({ pcm });
+  assert.deepEqual(written.data, { bufferedMs: 4 / 48 });
+  // The queued snapshot is independent of the caller's array.
+  pcm.fill(9);
+  assert.deepEqual([...f.streamed[0]], [1, 0, 2, 0]);
+  assert.equal((await f.service.publishAgentStream(streamInput)).error?.code, 'AUDIO_BUSY');
+  assert.equal((await f.service.publishAgent(generated())).error?.code, 'AUDIO_BUSY');
+});
+
+test('stream arguments are closed and bounded before any grant check or media action', async (t) => {
+  const f = await fixture(t, { agentAudio: true }); await f.service.connect({ channel });
+  for (const args of [{}, { sampleRate: 24000 }, { sampleRate: 7999, maxDurationMs: 1000 }, { sampleRate: 48001, maxDurationMs: 1000 }, { sampleRate: 24000, maxDurationMs: 300001 },
+    { sampleRate: 24000, maxDurationMs: 1000, idleMs: 100 }, { sampleRate: 24000, maxDurationMs: 1000, path: 'C:/secret.wav' }, null]) {
+    const result = await f.service.publishAgentStream(args as never); // Deliberately invalid boundary fixtures.
+    assert.equal(result.error?.code, 'INVALID_INPUT'); assert.equal(JSON.stringify(result).includes('secret'), false);
+  }
+  assert.equal(f.counters.agent, 0);
+  assert.equal((await f.service.publishAgentStream({ sampleRate: 48000, maxDurationMs: 300000 })).ok, true);
+  for (const args of [{}, { pcm: new Uint8Array(0) }, { pcm: Uint8Array.of(1) }, { pcm: Uint8Array.of(1, 2, 3) }, { pcm: new Uint8Array(480002) }, { pcm: [1, 0] }, { pcm: streamPcm(), url: 'x' }, null]) {
+    assert.equal((await f.service.writeAgentAudio(args as never)).error?.code, 'INVALID_INPUT');
+  }
+  assert.equal(f.streamed.length, 0);
+});
+
+test('a write never reopens a stream that stopped, was replaced or lost its stage', async (t) => {
+  const f = await fixture(t, { agentAudio: true }); await f.service.connect({ channel });
+  await f.service.publishAgentStream(streamInput);
+  await f.service.stopPublishing();
+  assert.equal((await f.service.writeAgentAudio({ pcm: streamPcm() })).error?.code, 'AUDIO_STREAM_CLOSED');
+  // A clip that follows a stream is a different source; stream writes cannot reach it.
+  await f.service.publishAgentStream(streamInput); await f.service.stopPublishing();
+  assert.equal((await f.service.publishAgent(generated())).ok, true);
+  assert.equal((await f.service.writeAgentAudio({ pcm: streamPcm() })).error?.code, 'AUDIO_STREAM_CLOSED');
+  await f.service.stopPublishing();
+  await f.service.publishAgentStream(streamInput);
+  f.revokeStage();
+  const afterRevocation = await f.service.writeAgentAudio({ pcm: streamPcm() });
+  assert.equal(afterRevocation.error?.code, 'AUDIO_STREAM_CLOSED');
+  assert.equal(f.streamed.length, 0);
+});
+
+test('revoking the agentAudio grant mid-stream stops publication on the next write', async (t) => {
+  const f = await fixture(t, { agentAudio: true }); await f.service.connect({ channel });
+  await f.service.publishAgentStream(streamInput);
+  assert.equal((await f.service.writeAgentAudio({ pcm: streamPcm() })).ok, true);
+  f.grant.agentAudio = false; await f.save();
+  const stops = f.counters.stops;
+  const refused = await f.service.writeAgentAudio({ pcm: streamPcm() });
+  assert.equal(refused.error?.code, 'AUDIO_NOT_AUTHORIZED');
+  assert.equal(f.counters.stops, stops + 1); assert.equal(f.service.state().publishing, false);
+  assert.equal(f.streamed.length, 1);
+  assert.equal((await f.service.writeAgentAudio({ pcm: streamPcm() })).error?.code, 'AUDIO_STREAM_CLOSED');
+});
+
+test('a runtime without streaming support fails closed before any publication', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'clubhouse-audio-stream-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const policyFile = join(directory, 'audio-policy.json');
+  await saveAudioPolicy({ version: 1, files: [], grants: [{ channel, expiresAt: 61000, privateOnly: true, receive: true, microphone: false, agentAudio: true, fileIds: [] }] }, policyFile);
+  let published = 0;
+  const media: AudioMediaState = { connected: false, publishing: false, source: null, canPublish: true, permissionState: 'speaker', remoteAudioUsers: [] };
+  const service = await createAudioService({ policyFile, audioLockDir: join(directory, 'audio.lock'), now: () => 1000,
+    createApiClient: ({ onPrivateResult }) => ({ async call(name) {
+      if (name === 'me') return { ok: true, status: 200, data: { success: true, user_profile: { user_id: 7 } }, error: null };
+      if (name === 'join_channel') await onPrivateResult?.(name, { channel, is_private: true, is_public_room: false, privacy_settings: { type: 'dm' }, token: 'fixture-rtc-secret', pubnub_token: 'fixture-control-secret', users: [{ user_id: 7, is_speaker: true }] });
+      return { ok: true, status: 200, data: { success: true }, error: null };
+    } }),
+    createRuntime: () => ({ state: () => ({ ...media }), async connect() { media.connected = true; }, async disconnect() { media.connected = false; },
+      async stopPublishing() {}, async publishMicrophone() { published++; }, async publishFile() { published++; }, async publishAgent() { published++; }, async readFrames() { return emptyFrames; } }) });
+  t.after(() => service.close());
+  assert.equal((await service.connect({ channel })).ok, true);
+  const result = await service.publishAgentStream(streamInput);
+  assert.equal(result.error?.code, 'AUDIO_PUBLISH_FAILED'); assert.equal(result.error?.details.runtimeDiagnostics?.reason, 'not-supported');
+  assert.equal(published, 0);
 });

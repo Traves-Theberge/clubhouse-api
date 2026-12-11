@@ -17,7 +17,22 @@ The [OpenAPI inventory](../openapi.json) contains 67 HTTP operations: 15 exposed
 
 Windows native DPAPI behavior has been verified. macOS/Linux backends are implemented, but real vault/login/locked-vault/restart checks remain pending in GitHub issues #1 and #2. Synthetic or mocked vault tests cannot close those gaps. Follow the README's native opt-in instructions on the corresponding host.
 
+### Observed current production-review integration
+
+On Windows x64 / Node 24.19.0 / TypeScript 7.0.2, build/typecheck and validation passed: 67 operations, 15 default reads and 21 opt-in writes. Integrated `npm test`: **213 total, 209 passed, zero failed, four platform-specific skips**.
+
+A real built private tarball installed in a separate ESM app. Its public declarations compiled under strict Node-only ES2023 with vendor declaration checking enabled, and invalid unconfigured HTTP constructor calls failed compilation. Installed stdio MCP resources/tools and direct fail-closed authorization/cleanup ran with zero provider requests. Protected synthetic-session native join spacing passed the real limiter; expired-logical-spacing clock rollback was denied for 5000 ms.
+
+Actual production-bridge cached/debug logging refusal withheld fixture credentials with zero diagnostic stderr; clean service-owned SDK/worklet boot and local cleanup passed. Actual Chromium renderer crash and actual AudioWorklet processor failure surfaced `browser-crashed`/`receive-failed`. The real SDK → receive AudioWorklet → existing native Whisper loopback delivered 37 events, 122880 PCM bytes, 3840 ms and the known offline phrase. Its account/membership/RTC transport were fixtures, not live effects or independent peer evidence.
+
+The exact documented TypeScript consumer compiled and five injected-runtime scenarios exercised cancellation during connect, idle receiving and output drain, plus retained failed cleanup and cleanup rejection. They awaited one cleanup promise without duplicate automatic leave or unhandled rejection; Windows used Node signal-listener events, not claimed catchable POSIX OS signals. Nine documentation files, 111 local links, eight JSON examples and skill frontmatter passed checks.
+
+The ledger's current totals/loopback observation are this run; the migration numbers below remain separate historical observations. No current-review live account calls, native install/model download or microphone capture occurred.
+
+
 ### Observed integrated verification after the strict TypeScript migration
+
+These are historical observed checks, not results for the current integration. Obtain new test totals/pass status from the final actual run. The earlier speech loopback's 37 events/125696 bytes and the later compiled run's 36 events/117770 bytes are distinct observations; neither is live RTC evidence.
 
 - TypeScript 7.0.2: `npm run build` and `npm run typecheck` passed with strict authored-source checking. A separate strict package consumer compiled against the emitted `.d.ts` entrypoints; CLIs, MCP, browser modules and worklets executed from `dist/`.
 - `npm test`: 179 total, 176 passed, zero failed, three platform-specific skips.
@@ -31,6 +46,14 @@ Windows native DPAPI behavior has been verified. macOS/Linux backends are implem
 - Previous protected reads, Windows credential protection and local headed bridge boot are separate evidence. They do not establish live writes or private RTC effects.
 
 These are observed runs, not guarantees on another account or platform.
+
+### Current-state release acceptance
+
+Use the [production readiness matrix](../README.md#production-readiness-and-release-gates), not inventory completeness, to decide deployment scope. Require an actual private tarball installation in a separate ESM app, public-declaration compilation, correct absolute protected-session pairing, and MCP/direct lifecycle smoke. Checkout self-reference alone is not package-distribution proof. Run meaningful admission, consent, stream-loss, cancellation and uncertain-shutdown regressions after integration; do not label unexecuted changes as passing.
+
+Native recognizer discovery/ancestor guards and launcher/model hashes establish their narrow boundary, not full Python dependency-tree certification. Setup's all-zero model-load probe does not exercise voiced decoding. Bounded worker/browser termination must be observed; a timeout or disconnected transport is not process-exit proof, and unconfirmed local shutdown retains ownership barriers.
+
+Authenticated write release evidence requires approved private disposable resources, verified privacy/participants/roles and observed effects/cleanup. Actual Clubhouse RTC release evidence requires a distinct consenting identity, captured received PCM and independently heard publication, plus authoritative post-subscription stage/control and revocation/fault/leave observations. Native macOS/Linux release evidence requires real login/save/restart, locked/unavailable-vault refusal and cleanup on those hosts. Fixtures, audited guards, SDK boot and the Windows host cannot fill these missing prerequisites.
 
 
 ## Authorized live coverage procedure

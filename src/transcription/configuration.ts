@@ -15,6 +15,8 @@ const MAX_CONFIG_BYTES = 16 * 1024;
 export interface ModelFile { name: string; size: number; sha256: string }
 export interface TranscriptionConfiguration {
   version: 1; backend: 'local-whisper'; model: 'base'; modelRevision: string;
+  // runtimeSha256 covers the Python launcher only; the operator trusts the
+  // protected Python/dependency installation, not a full runtime file manifest.
   python: string; modelPath: string; runtimeVersion: string; runtimeSha256: string; files: ModelFile[];
 }
 function errorCode(error: unknown): unknown {
@@ -50,12 +52,33 @@ try {
       $acl = Get-Acl -LiteralPath $path
     }
     $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
-    $trusted = @($sid.Value, 'S-1-5-18', 'S-1-5-32-544')
+    $trusted = @($sid.Value, 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
     if ((!$request.source -and $owner -ne $sid.Value) -or ($request.source -and $owner -notin $trusted)) { exit 1 }
     foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+      if (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
       if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $trusted) {
-        if (!$request.source -or ([int64]$rule.FileSystemRights -band 852310) -ne 0) { exit 1 }
+        # Include raw GENERIC_ALL/GENERIC_WRITE as well as mapped file rights.
+        if (!$request.source -or ([int64]$rule.FileSystemRights -band (852310 -bor 0x10000000 -bor 0x40000000)) -ne 0) { exit 1 }
       }
+    }
+  }
+  foreach ($path in $request.ancestors) {
+    $item = Get-Item -LiteralPath $path -Force
+    if (!$item.PSIsContainer -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { exit 1 }
+    $acl = Get-Acl -LiteralPath $path
+    $trusted = @($sid.Value, 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -notin $trusted) { exit 1 }
+    # Ancestors may allow creation of new siblings (e.g. the Users root). They must
+    # not allow an untrusted principal to delete/rename an existing child or
+    # ancestor, or rewrite the ACL/owner. Inherit-only grants do not apply here.
+    $replacement = [int64]([System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles) -bor
+      [int64]([System.Security.AccessControl.FileSystemRights]::Delete) -bor
+      [int64]([System.Security.AccessControl.FileSystemRights]::ChangePermissions) -bor
+      [int64]([System.Security.AccessControl.FileSystemRights]::TakeOwnership) -bor 0x10000000
+    foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+      if (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
+      if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $trusted -and
+        ([int64]$rule.FileSystemRights -band $replacement) -ne 0) { exit 1 }
     }
   }
   [Console]::Out.Write('ok')
@@ -77,13 +100,13 @@ function inside(root: string, path: string) {
   const part = relative(root, path);
   return part && !part.startsWith('..') && !isAbsolute(part);
 }
-async function windowsPermissions(paths: readonly string[], protect: boolean, source = false): Promise<void> {
+async function windowsPermissions(paths: readonly string[], protect: boolean, source = false, ancestors: readonly string[] = []): Promise<void> {
   await new Promise<void>((resolvePromise, reject) => {
     const child = execFile(POWERSHELL, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', ACL_SCRIPT], {
       timeout: 15_000, maxBuffer: 4096, encoding: 'utf8', windowsHide: true,
     }, (error, stdout) => error || stdout !== 'ok' ? reject(new TranscriptionError('TRANSCRIPTION_CONFIG_INVALID')) : resolvePromise());
     child.stdin?.on('error', () => reject(new TranscriptionError('TRANSCRIPTION_CONFIG_INVALID')));
-    child.stdin?.end(JSON.stringify({ paths, protect, source }));
+    child.stdin?.end(JSON.stringify({ paths, protect, source, ancestors }));
   });
 }
 export async function assertNoSymlinks(path: string): Promise<void> {
@@ -102,23 +125,33 @@ export async function assertProtected(paths: readonly string[]): Promise<void> {
     if (stat.isSymbolicLink() || stat.uid !== process.getuid?.() || (stat.mode & 0o077)) invalid();
   }
 }
-export async function assertTrustedPython(path: string): Promise<void> {
+async function assertTrustedPath(path: string, directory: boolean): Promise<void> {
   await assertNoSymlinks(path);
-  const paths = [dirname(path), path];
-  if (process.platform === 'win32') return windowsPermissions(paths, false, true);
-  for (const entry of paths) {
-    const stat = await lstat(entry);
-    if ((stat.uid !== process.getuid?.() && stat.uid !== 0) || (stat.mode & 0o022)) invalid();
+  const metadata = await lstat(path);
+  if (directory ? !metadata.isDirectory() : !metadata.isFile()) invalid();
+  const ancestors: string[] = [];
+  for (let current = dirname(path); current !== path; current = dirname(current)) {
+    ancestors.push(current);
+    if (dirname(current) === current) break;
+  }
+  if (process.platform === 'win32') return windowsPermissions([path], false, true, ancestors);
+  if ((metadata.uid !== process.getuid?.() && metadata.uid !== 0) || (metadata.mode & 0o022)
+    || (!directory && !(metadata.mode & 0o111))) invalid();
+  for (const ancestor of ancestors) {
+    const stat = await lstat(ancestor);
+    // A trusted-owned sticky directory prevents other users from replacing
+    // our trusted-owned child even when they can create their own siblings.
+    if (!stat.isDirectory() || (stat.uid !== process.getuid?.() && stat.uid !== 0)
+      || ((stat.mode & 0o022) && !(stat.mode & 0o1000))) invalid();
   }
 }
+export async function assertTrustedPython(path: string): Promise<void> {
+  await assertTrustedPath(path, false);
+}
 export async function assertTrustedDirectory(path: string): Promise<void> {
-  await assertNoSymlinks(path);
-  const stat = await lstat(path);
-  if (!stat.isDirectory()) invalid();
-  // Shared service metadata may be readable; only trusted principals may replace
-  // its private children. Protect each recognizer directory/file independently.
-  if (process.platform === 'win32') return windowsPermissions([path], false, true);
-  if ((stat.uid !== process.getuid?.() && stat.uid !== 0) || (stat.mode & 0o022)) invalid();
+  // Shared metadata may be readable, but no untrusted principal may replace
+  // this directory or its protected descendants through an ancestor.
+  await assertTrustedPath(path, true);
 }
 export async function protectPaths(paths: readonly string[]): Promise<void> {
   for (const path of paths) await assertNoSymlinks(path);

@@ -302,6 +302,22 @@ test('clock rollback cannot reset pacing, quotas, or a persisted cooldown', asyn
   assert.equal((await f.limiter.acquire()).code, 'RATE_LIMITED');
 });
 
+test('rollback cannot admit a request after logical spacing and cooldown have already elapsed', async (t) => {
+  for (const finish of [{ status: 200 }, { status: 503, retryAfter: new Date(START + 5000).toUTCString() }]) {
+    const f = await fixture(t);
+    const acquired = await f.limiter.acquire();
+    assert.ok(acquired.ok);
+    f.setTime(START + 6000);
+    assert.equal((await acquired.lease.finish(finish)).ok, true);
+    f.setTime(START + 1000);
+    await limited(f.other(), 5000);
+    f.setTime(START + 5999);
+    await limited(f.limiter, 1);
+    f.setTime(START + 6000);
+    await request(f.other());
+  }
+});
+
 test('spawned processes cannot double dispatch, and live ownership is never stolen because it is old', async (t) => {
   const f = await fixture(t);
   const [first, second] = await Promise.all([f.worker(), f.worker()]);

@@ -1,19 +1,24 @@
+// Must initialize privacy checks before Playwright caches diagnostic modes.
+import { browserDiagnosticsUnsafe } from '../browser-privacy.js';
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { chromium } from 'playwright';
 import { AudioRuntimeError, isRecord, isAudioEvent } from './media-engine.js';
 import type { AudioBridge, AudioBridgeMethod, AudioNotify } from './media-types.js';
-import type { Browser, BrowserContext, Page, LaunchOptions } from 'playwright';
+import type { Browser, BrowserContext, BrowserType, Page, LaunchOptions } from 'playwright';
 import type { Server } from 'node:http';
 
 const require = createRequire(import.meta.url);
-const METHODS: Readonly<Record<AudioBridgeMethod, true>> = { connect: true, setPermission: true, invalidate: true, readFrames: true, publishFile: true, publishAgent: true, publishMicrophone: true, stopPublishing: true, disconnect: true };
-const SOURCE_NAMES = ['bridge-page.js', 'media-engine.js', 'pcm.js', 'receive-worklet.js'];
+// Constant CJS interop runs after the privacy snapshot; ESM linking can initialize CJS SDK imports early.
+const { chromium }: { chromium: BrowserType } = require('playwright');
+const METHODS: Readonly<Record<AudioBridgeMethod, true>> = { connect: true, setPermission: true, invalidate: true, readFrames: true, publishFile: true, publishAgent: true, publishMicrophone: true, publishAgentStream: true, writeAgentAudio: true, stopPublishing: true, disconnect: true };
+const PRIVATE_METHODS: Readonly<Partial<Record<AudioBridgeMethod, true>>> = { connect: true, readFrames: true, publishAgent: true, publishFile: true, publishMicrophone: true, publishAgentStream: true, writeAgentAudio: true };
+const SOURCE_NAMES = ['bridge-page.js', 'media-engine.js', 'pcm.js', 'receive-worklet.js', 'publish-worklet.js'];
 const HTML = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Clubhouse agent audio</title><body><h1>Private agent audio bridge</h1><p id="status">No microphone is open. Agent audio is controlled by the local core service.</p><p id="permission" role="status"></p><button id="stop" type="button">Stop publishing and close microphone</button><script src="sdk.js"></script><script type="module" src="audio/bridge-page.js"></script></body></html>';
 
 export async function createBrowserBridge(notify: AudioNotify): Promise<AudioBridge> {
+  if (browserDiagnosticsUnsafe()) throw new AudioRuntimeError('AUDIO_CONNECT_FAILED', { component: 'browser-bridge', phase: 'bridge-startup', reason: 'unsafe-browser-logging' });
   let browser: Browser | undefined, context: BrowserContext | undefined, server: Server | undefined;
   const capability = randomBytes(32).toString('hex');
   const cookie = randomBytes(32).toString('hex');
@@ -63,9 +68,10 @@ export async function createBrowserBridge(notify: AudioNotify): Promise<AudioBri
     await bridgeContext.addInitScript(() => { for (const name of ['log', 'debug', 'info', 'warn', 'error', 'trace', 'dir', 'table'] as const) console[name] = () => {}; });
     const page: Page = await bridgeContext.newPage();
     page.on('close', () => notify({ type: 'disconnected', reason: 'browser-closed' }));
+    page.on('crash', () => notify({ type: 'disconnected', reason: 'browser-crashed' }));
     bridgeBrowser.on('disconnected', () => notify({ type: 'disconnected', reason: 'browser-closed' }));
     await page.exposeBinding('audioBridgeEvent', (_source, event: unknown) => {
-      // Events never contain credentials or device labels; only closed state fields cross here.
+      // Validate the event shape; SDK errors are sanitized inside the media engine.
       if (isAudioEvent(event)) notify(event);
     });
     await page.goto(`${origin}${root}`, { waitUntil: 'load', timeout: 30000 });
@@ -73,6 +79,9 @@ export async function createBrowserBridge(notify: AudioNotify): Promise<AudioBri
     return {
       async call(method: AudioBridgeMethod, input?: unknown) {
         if (!Object.hasOwn(METHODS, method)) throw new AudioRuntimeError('INVALID_AUDIO_INPUT');
+        if (PRIVATE_METHODS[method] === true && browserDiagnosticsUnsafe()) {
+          throw new AudioRuntimeError('AUDIO_CONNECT_FAILED', { component: 'browser-bridge', phase: method, reason: 'unsafe-browser-logging' });
+        }
         try {
           const value = isRecord(input) && input.bytes instanceof Uint8Array ? { ...input, bytes: Array.from(input.bytes) } : input;
           const result = await page.evaluate(async ({ method, input }) => {
@@ -91,7 +100,8 @@ export async function createBrowserBridge(notify: AudioNotify): Promise<AudioBri
       },
       async close() {
         await bridgeContext.close().catch(() => {});
-        await bridgeBrowser.close().catch(() => {});
+        try { await bridgeBrowser.close(); }
+        catch { throw new AudioRuntimeError('AUDIO_DISCONNECT_FAILED', { component: 'browser-bridge', phase: 'disconnect' }); }
         await new Promise<void>((resolve) => { bridgeServer.close(() => resolve()); bridgeServer.closeAllConnections(); });
         assets.clear();
       },

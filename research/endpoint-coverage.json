@@ -10,7 +10,7 @@
     "excluded": 31,
     "newPermanentTests": 14,
     "newDeterministicFamilies": 14,
-    "verificationStatus": "Strict TypeScript 7.0.2 build/typecheck and public declaration consumer passed. Compiled npm test: 179 total, 176 passed, 0 failed, 3 platform-specific skips. npm run validate passed all 67 operations. Compiled direct binary media/continuous PCM/Whisper loopback passed without MCP using fixture identity, membership and RTC transport, not live endpoint effects.",
+    "verificationStatus": "Current-state production review: strict TypeScript 7.0.2 build/typecheck passed; compiled npm test 213 total, 209 passed, 0 failed, 4 platform skips; validate passed 67 operations. Real private tarball installed outside checkout; strict Node-only public declarations and installed MCP/direct lifecycle passed. Real SDK/worklet/existing native Whisper loopback used fixture identity/membership/RTC transport, not live endpoint effects.",
     "previousAuthenticatedReadOnlyAttempts": {
       "attempted": 13,
       "httpSuccess": 11,
@@ -21,7 +21,21 @@
   },
   "parentVerification": {
     "commands": ["npm run build", "npm run typecheck", "npm test", "npm run validate"],
-    "tests": { "total": 179, "passed": 176, "failed": 0, "skipped": 3 },
+    "tests": { "total": 213, "passed": 209, "failed": 0, "skipped": 4 },
+    "productionReview": {
+      "platform": "Windows x64; Node 24.19.0; TypeScript 7.0.2",
+      "actualPrivateTarballInstalledOutsideCheckout": true,
+      "strictNodeOnlyDeclarations": { "lib": ["ES2023"], "skipLibCheck": false, "passed": true, "missingHttpContractFormsRejected": 3 },
+      "installedMcpAndDeniedDirectLifecycleVerified": true,
+      "nativeJoinPacing": { "protectedSession": "synthetic Windows DPAPI", "realLimiter": true, "observedStartSpacingMs": 3265, "providerTransport": "injected fixture" },
+      "rollbackAfterLogicalDeadline": { "admitted": false, "retryAfterMs": 5000 },
+      "browserPrivacy": { "fixtureTokenEchoReproduced": true, "preloadedCachedLoggingEchoReproduced": true, "refusedAfterFix": true, "diagnosticStderrBytesAfterRefusal": 0, "cleanServiceOwnedSdkVerified": true, "lateUnsafeRpcRefusedAndCleanupAllowed": true, "completeLoggerSecurityCertification": false },
+      "actualBrowserFaults": { "rendererCrash": "browser-crashed", "workletProcessorFault": "receive-failed", "rtcTransport": "fixture" },
+      "nativeWhisper": { "existingInstallationReused": true, "voicedRecognitionAndConfirmedClose": true, "actualPythonUtf16BoundariesPassed": true, "newInstallsOrDownloads": 0, "wholePythonDependencyTreeCertified": false },
+      "documentedConsumer": { "exactExampleCompiled": true, "scenariosPassed": 5, "cleanupAwaitedOnce": true, "automaticDuplicateLeave": false, "unhandledRejections": 0, "windowsSignalProof": "Node process signal listeners; not POSIX OS delivery", "serviceRuntime": "injected fixture" },
+      "clubhouseRequests": 0,
+      "microphoneOpened": false
+    },
     "typescriptMigration": {
       "compilerVersion": "7.0.2",
       "strictAuthoredSources": true,
@@ -70,11 +84,11 @@
       "directPackageEntryPoint": true,
       "mcpRequired": false,
       "directBinaryPublication": true,
-      "continuousBinaryAudioEvents": 36,
+      "continuousBinaryAudioEvents": 37,
       "realSdkBufferSource": true,
       "realReceiveAudioWorklet": true,
-      "capturedPcmBytes": 117770,
-      "capturedDurationMs": 3680.3125,
+      "capturedPcmBytes": 122880,
+      "capturedDurationMs": 3840,
       "recognizedSyntheticSpeech": "The agent can hear audio and return a transcript.",
       "streamRelativeSegmentBoundsVerified": true,
       "numericRemoteSourceInventoryVerified": true,
@@ -118,7 +132,7 @@
       "unverified": ["Self-only/empty participant behavior", "Private disposable resource cleanup semantics", "Authenticated creation and independent visibility"]
     },
     "startupFailure": { "code": "SESSION_PATH_INVALID", "phase": "startup", "protocolStdoutClean": true, "privateConfigurationValueWithheld": true, "recoveryProvided": true },
-    "documentation": { "documentsChecked": 9, "localLinksChecked": 83, "jsonExamplesParsed": 8, "skillFrontmatterValid": true },
+    "documentation": { "documentsChecked": 9, "localLinksChecked": 111, "jsonExamplesParsed": 8, "skillFrontmatterValid": true },
     "subsequentLiveReadVerification": { "requests": 14, "mcpRequests": 13, "uniqueOperations": 10, "allSuccessful": true, "profileLookupConsistency": true, "feedCursorAdvanced": true, "newRoomsOnSecondPage": 12, "conversationIdsReturned": 245, "conversationAndCommunityIdentityMatched": true, "ownProfileFoundInSearch": true, "edgeActivityIdsReturned": 5, "suggestedUserIdsReturned": 2, "writes": 0 },
     "roomVisibilityFinding": { "source": "Fresh authenticated get_feed and get_create_channel_targets", "observed": "is_private true on house rooms whose privacy_settings says access is open to everyone", "publicHouseFixtureAcceptedBefore": true, "publicHouseFixtureAcceptedAfter": false, "rtcStartsAfterRejection": 0, "cleanupAttemptsAfterRejection": 1, "localGate": "Exact room, privacy_settings.type dm, is_private true and no public assertion; missing/broader/unknown types rejected", "unverified": "DM creation acceptance/visibility, solo participant and notification semantics, end/delete/status cleanup, and independent remote peer audio" },
     "remainingLivePrerequisites": ["Confirmed-private disposable RTC room identifier", "Consenting receiving peer", "Approved conversation recipient or verified self-only flow", "macOS/Linux native vault hosts"]

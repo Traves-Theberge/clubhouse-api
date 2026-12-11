@@ -1,5 +1,7 @@
-import { chromium } from 'playwright';
-import type { BrowserContext, Request, Response } from 'playwright';
+// Must initialize privacy checks before Playwright caches diagnostic modes.
+import { browserDiagnosticsUnsafe } from './browser-privacy.js';
+import { createRequire } from 'node:module';
+import type { BrowserType, BrowserContext, Request, Response } from 'playwright';
 import type { BrowserCookie } from './session.js';
 import type { RateLimiter } from './rate-limit.js';
 
@@ -9,6 +11,9 @@ export interface LoginOptions { sessionFile?: string; timeoutMs?: number; notify
 import { BASE_URL, compileContract, loadSpecification } from './contract.js';
 import { CREDENTIAL_COOKIE_NAMES, LocalError, browserCookiesToJar, resolveSessionFile, saveSession } from './session.js';
 import { verifyBrowserIdentity } from './login-verification.js';
+
+// Constant CJS interop runs after the privacy snapshot; ESM linking can initialize CJS SDK imports early.
+const { chromium }: { chromium: BrowserType } = createRequire(import.meta.url)('playwright');
 
 export const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -176,6 +181,7 @@ function observeAuthExchange(context: BrowserContext, deadline: number) {
 }
 
 export async function login({ sessionFile = resolveSessionFile(), timeoutMs = LOGIN_TIMEOUT_MS, notify = () => {}, rateLimiter }: LoginOptions = {}) {
+  if (browserDiagnosticsUnsafe()) throw new LocalError('BROWSER_LOGGING_UNSAFE', 'Private browser login requires a fresh process with DEBUG, DEBUG_FILE, PWDEBUG and PWDEBUGIMPL unset, importing this service before Playwright. Diagnostic logging can expose credentials; renderer console suppression is not sufficient.');
   if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) throw new Error('Login timeout must be a positive integer.');
   const deadline = Date.now() + timeoutMs;
   let browser: Awaited<ReturnType<typeof chromium.launch>>;

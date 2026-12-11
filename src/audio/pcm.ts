@@ -62,3 +62,44 @@ export class PcmResampler {
   }
   reset() { this.remaining = this.width; this.sum = 0; }
 }
+
+export const MAX_STREAM_BUFFER_MS = 120000;
+
+// Publish-side playout queue. Underrun is silence, never repeated or stretched audio.
+export class PcmPlayout {
+  chunks: Int16Array[];
+  offset: number;
+  played: number;
+  reported: number;
+  idleFrames: number;
+  idleLimit: number;
+  idle: boolean;
+  constructor(readonly rate: number) {
+    if (!Number.isFinite(rate) || rate <= 0) throw new Error('Unsupported publish sample rate.');
+    this.chunks = []; this.offset = 0; this.played = 0; this.reported = 0;
+    this.idleFrames = 0; this.idleLimit = Infinity; this.idle = false;
+  }
+  // The idle clock starts only once the track is published, so setup time is not silence.
+  arm(idleMs: number) { this.idleLimit = Math.ceil(idleMs * this.rate / 1000); this.idleFrames = 0; this.idle = false; }
+  push(samples: Int16Array) { if (samples.length) this.chunks.push(samples); }
+  // Fills one render block. Returns cumulative played samples when worth reporting, and whether idle was just reached.
+  render(output: Float32Array): { played: number | null; idle: boolean } {
+    let filled = 0;
+    while (filled < output.length && this.chunks.length) {
+      const chunk = this.chunks[0];
+      const count = Math.min(output.length - filled, chunk.length - this.offset);
+      for (let i = 0; i < count; i++) output[filled + i] = chunk[this.offset + i] / 32768;
+      filled += count; this.offset += count;
+      if (this.offset === chunk.length) { this.chunks.shift(); this.offset = 0; }
+    }
+    for (let i = filled; i < output.length; i++) output[i] = 0;
+    this.played += filled;
+    if (filled) this.idleFrames = 0; else this.idleFrames += output.length;
+    let played: number | null = null;
+    // Report about ten times a second, and immediately when the queue runs dry.
+    if (this.played !== this.reported && (this.played - this.reported >= this.rate / 10 || !this.chunks.length)) played = this.reported = this.played;
+    let idle = false;
+    if (!this.idle && this.idleFrames >= this.idleLimit) idle = this.idle = true;
+    return { played, idle };
+  }
+}

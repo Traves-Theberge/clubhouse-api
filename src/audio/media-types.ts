@@ -17,6 +17,9 @@ export interface ConnectionInput {
 }
 export interface EncodedAudioInput { bytes: Uint8Array; mimeType: string; maxDurationMs: number }
 export interface MicrophoneInput { maxDurationMs: number }
+export interface StreamInput { sampleRate: number; maxDurationMs: number; idleMs?: number }
+export interface StreamWriteInput { pcm: Uint8Array }
+export interface StreamWrite { bufferedMs: number }
 export interface ReceiveFrames {
   available: boolean;
   format: 'pcm16';
@@ -46,49 +49,13 @@ export interface AudioRuntime {
   publishFile(input: EncodedAudioInput): Promise<AudioMediaState>;
   publishAgent(input: EncodedAudioInput): Promise<AudioMediaState>;
   publishMicrophone(input: MicrophoneInput): Promise<AudioMediaState>;
+  publishAgentStream(input: StreamInput): Promise<AudioMediaState>;
+  writeAgentAudio(input: StreamWriteInput): Promise<StreamWrite>;
   stopPublishing(): Promise<AudioMediaState>;
   disconnect(): Promise<AudioMediaState>;
 }
-export interface LocalMediaTrack { stop(): void; addEventListener?(event: 'ended', listener: () => void): void }
-export interface LocalAudioTrack {
-  getMediaStreamTrack(): LocalMediaTrack;
-  close(): void;
-  stop?(): void;
-  stopProcessAudioBuffer?(): void;
-  startProcessAudioBuffer?(options: { loop: false }): void;
-  on(event: 'track-ended', listener: () => void): unknown;
-  on(event: 'source-state-change', listener: (next: string) => void): unknown;
-}
-export interface RemoteAudioUser { uid: string | number; hasAudio?: boolean; audioTrack?: { getMediaStreamTrack(): MediaStreamTrack } }
-export interface RtcClient {
-  remoteUsers?: RemoteAudioUser[];
-  setClientRole(role: 'host' | 'audience'): Promise<unknown>;
-  join(appId: string, channel: string, token: string, uid: number): Promise<unknown>;
-  leave(): Promise<unknown>;
-  publish(tracks: LocalAudioTrack[]): Promise<unknown>;
-  unpublish(tracks: LocalAudioTrack[]): Promise<unknown>;
-  subscribe(user: RemoteAudioUser, mediaType: 'audio'): Promise<unknown>;
-  removeAllListeners(): void;
-  on(event: 'user-published' | 'user-unpublished', listener: (user: RemoteAudioUser, mediaType: string) => void): unknown;
-  on(event: 'user-left', listener: (user: RemoteAudioUser) => void): unknown;
-  on(event: 'connection-state-change', listener: (next: string, previous: string, reason?: string) => void): unknown;
-  on(event: 'token-privilege-will-expire' | 'token-privilege-did-expire', listener: () => void): unknown;
-}
-export interface MediaSdk<Decoded extends { duration: number }> {
-  setLogLevel(level: number): void;
-  disableLogUpload(): void;
-  createClient(options: { mode: 'live'; codec: 'vp8' }): RtcClient;
-  createMicrophoneAudioTrack(): Promise<LocalAudioTrack>;
-  createBufferSourceAudioTrack(options: { source: Decoded }): Promise<LocalAudioTrack>;
-}
-export interface ReceiveNode { disconnect(): void }
-export interface BrowserReceive {
-  attach(track: MediaStreamTrack): ReceiveNode;
-  setActive(active: boolean): void;
-  close(): Promise<void>;
-}
-export type AudioBridgeMethod = 'connect' | 'setPermission' | 'invalidate' | 'readFrames' | 'publishFile' | 'publishAgent' | 'publishMicrophone' | 'stopPublishing' | 'disconnect';
-export type AudioBridgeValue = AudioMediaState | ReceiveFrames | void;
+export type AudioBridgeMethod = 'connect' | 'setPermission' | 'invalidate' | 'readFrames' | 'publishFile' | 'publishAgent' | 'publishMicrophone' | 'publishAgentStream' | 'writeAgentAudio' | 'stopPublishing' | 'disconnect';
+export type AudioBridgeValue = AudioMediaState | ReceiveFrames | StreamWrite | void;
 export interface AudioBridge { call(method: AudioBridgeMethod, input?: unknown): Promise<AudioBridgeValue>; close(): Promise<void> }
 export type AudioBridgeResult = { ok: true; value: AudioBridgeValue } | { ok: false; code: string; diagnostics: AudioDiagnostics };
 export interface ControlListener {
