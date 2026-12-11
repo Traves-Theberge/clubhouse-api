@@ -9,7 +9,7 @@ export interface LocalAudioTrack {
   on(event: 'track-ended', listener: () => void): unknown;
   on(event: 'source-state-change', listener: (next: string) => void): unknown;
 }
-export interface RemoteAudioUser { uid: string | number; hasAudio?: boolean; audioTrack?: { getMediaStreamTrack(): MediaStreamTrack } }
+export interface RemoteAudioUser { uid: string | number; hasAudio?: boolean; audioTrack?: { getMediaStreamTrack(): MediaStreamTrack; getVolumeLevel?(): number } }
 export interface RtcClient {
   remoteUsers?: RemoteAudioUser[];
   setClientRole(role: 'host' | 'audience'): Promise<unknown>;
@@ -35,6 +35,8 @@ export interface MediaSdk<Decoded extends { duration: number }> {
 export interface ReceiveNode { disconnect(): void }
 export interface BrowserReceive {
   attach(track: MediaStreamTrack): ReceiveNode;
+  /** One member's audio on its own, beside the mix. Optional: a receive without it yields the mix only. */
+  tap?(track: MediaStreamTrack, onPcm: (pcm: Int16Array) => void): ReceiveNode;
   setActive(active: boolean): void;
   close(): Promise<void>;
 }

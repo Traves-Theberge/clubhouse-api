@@ -232,12 +232,73 @@ export function createMediaEngine<Decoded extends { duration: number }>({ sdk, c
     }
     return state();
   }
+  const levels = new Map<string, () => number>();
+  const tracks = new Map<string, MediaStreamTrack>();
+  // Per-member audio, kept only while that member is making sound (plus a
+  // short lead-in and tail), so silence from open microphones is never carried.
+  const VOICE_LEVEL = 0.12, VOICE_TAIL_MS = 600, VOICE_LEAD = Math.floor(SAMPLE_RATE * 0.3), VOICE_MAX = SAMPLE_RATE * 6;
+  interface Voice { tap: { disconnect(): void }; lead: Int16Array[]; leadSamples: number; kept: Int16Array[]; keptSamples: number; loudAt: number }
+  const voices = new Map<string, Voice>();
+  let wantVoices = false;
+  function hearVoice(key: string, pcm: Int16Array) {
+    const voice = voices.get(key);
+    if (!voice || !wantVoices || ignored.has(key)) return;
+    const level = levels.get(key)?.() ?? 0;
+    const now = Date.now();
+    if (level >= VOICE_LEVEL) {
+      if (now - voice.loudAt > VOICE_TAIL_MS && voice.lead.length) { voice.kept.push(...voice.lead); voice.keptSamples += voice.leadSamples; }
+      voice.loudAt = now;
+    }
+    if (now - voice.loudAt <= VOICE_TAIL_MS) {
+      voice.kept.push(pcm); voice.keptSamples += pcm.length;
+      voice.lead = []; voice.leadSamples = 0;
+      while (voice.keptSamples > VOICE_MAX && voice.kept.length > 1) voice.keptSamples -= voice.kept.shift()!.length;
+    } else {
+      voice.lead.push(pcm); voice.leadSamples += pcm.length;
+      while (voice.leadSamples > VOICE_LEAD && voice.lead.length > 1) voice.leadSamples -= voice.lead.shift()!.length;
+    }
+  }
+  function base64(samples: Int16Array): string {
+    const bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
+    let binary = '';
+    for (let at = 0; at < bytes.length; at += 8192) binary += String.fromCharCode(...bytes.subarray(at, at + 8192));
+    return btoa(binary);
+  }
+  function takeVoices(): { uid: number; data: string }[] {
+    const taken: { uid: number; data: string }[] = [];
+    for (const [key, voice] of voices) {
+      if (!voice.keptSamples) continue;
+      const joined = new Int16Array(voice.keptSamples);
+      let at = 0;
+      for (const piece of voice.kept) { joined.set(piece, at); at += piece.length; }
+      voice.kept = []; voice.keptSamples = 0;
+      taken.push({ uid: Number(key), data: base64(joined) });
+    }
+    return taken;
+  }
+  let ignored = new Set<string>();
+  /** Take the named members out of the mix, and put back anyone no longer named. */
+  function ignore(uids: number[]) {
+    const next = new Set(uids.map(String));
+    if (next.size === ignored.size && [...next].every((key) => ignored.has(key))) return;
+    ignored = next;
+    for (const [key, media] of tracks) {
+      const node = remotes.get(key);
+      if (ignored.has(key) && node) { try { node.disconnect(); } catch {} remotes.delete(key); }
+      else if (!ignored.has(key) && !node && receive) { try { remotes.set(key, receive.attach(media)); } catch {} }
+    }
+    receive?.setActive(remotes.size > 0);
+  }
   function detach(uid: string | number) {
     const key = String(uid);
     remoteVersions.delete(key);
     const remote = remotes.get(String(uid));
     try { remote?.disconnect(); } catch {}
     remotes.delete(String(uid));
+    levels.delete(key);
+    tracks.delete(key);
+    try { voices.get(key)?.tap.disconnect(); } catch {}
+    voices.delete(key);
     receive?.setActive(remotes.size > 0);
     emit();
   }
@@ -267,9 +328,16 @@ export function createMediaEngine<Decoded extends { duration: number }>({ sdk, c
             detach(user.uid);
             remoteVersions.set(key, version);
             if (!receive || !user.audioTrack) throw new AudioRuntimeError('AUDIO_RECEIVE_FAILED');
-            const node = receive.attach(user.audioTrack.getMediaStreamTrack());
-            remotes.set(String(user.uid), node);
-            receive.setActive(true);
+            const media = user.audioTrack.getMediaStreamTrack();
+            tracks.set(key, media);
+            const tap = receive.tap?.(media, (pcm) => hearVoice(key, pcm));
+            if (tap) voices.set(key, { tap, lead: [], leadSamples: 0, kept: [], keptSamples: 0, loudAt: 0 });
+            // An ignored member is subscribed but never mixed in: their audio
+            // does not reach the consumer, and they are never "speaking".
+            if (!ignored.has(key)) remotes.set(key, receive.attach(media));
+            const track = user.audioTrack;
+            levels.set(key, () => { try { return Number(track.getVolumeLevel?.() ?? 0); } catch { return 0; } });
+            receive.setActive(remotes.size > 0);
             emit();
           } catch {
             if (!failed && rtc === client && remoteVersions.get(key) === version && user.hasAudio !== false) await invalidate('receive-failed');
@@ -405,18 +473,33 @@ export function createMediaEngine<Decoded extends { duration: number }>({ sdk, c
     if (buffered < 0) throw new AudioRuntimeError('AUDIO_STREAM_OVERFLOW');
     return { bufferedMs: buffered * 1000 / sinkRate };
   }
-  function readFrames({ maxDurationMs = 1000 }: { maxDurationMs?: number } = {}): ReceiveFrames {
+  // Who is audible right now: the RTC uid is the room member's id, so this is
+  // the only identity the mixed PCM does not carry.
+  function speakingNow(): { uid: number; level: number }[] {
+    const heard: { uid: number; level: number }[] = [];
+    for (const [key, level] of levels) {
+      if (ignored.has(key)) continue;
+      const value = level();
+      if (Number.isFinite(value) && value >= 0.12) heard.push({ uid: Number(key), level: Math.min(1, Math.round(value * 100) / 100) });
+    }
+    return heard.sort((a, b) => b.level - a.level).slice(0, 8);
+  }
+  function readFrames({ maxDurationMs = 1000, ignore: muted, voices: perMember }: { maxDurationMs?: number; ignore?: number[]; voices?: boolean } = {}): ReceiveFrames {
     duration(maxDurationMs, 5000);
     if (!connected || failed) throw new AudioRuntimeError('AUDIO_NOT_CONNECTED');
+    if (muted) ignore(muted);
+    if (wantVoices !== (perMember === true)) { wantVoices = perMember === true; if (!wantVoices) for (const voice of voices.values()) { voice.kept = []; voice.keptSamples = 0; voice.lead = []; voice.leadSamples = 0; } }
+    const own = wantVoices ? takeVoices() : undefined;
+    const speakers = speakingNow();
     const droppedDurationMs = ring.takeDroppedSamples() * 1000 / SAMPLE_RATE;
     const samples = ring.read(Math.floor(maxDurationMs * SAMPLE_RATE / 1000));
-    if (!samples.length) return { available: false, format: 'pcm16', sampleRate: SAMPLE_RATE, channels: 1, durationMs: 0, droppedDurationMs, data: '' };
+    if (!samples.length) return { available: false, format: 'pcm16', sampleRate: SAMPLE_RATE, channels: 1, durationMs: 0, droppedDurationMs, data: '', speakers, voices: own };
     const bytes = new Uint8Array(samples.length * 2);
     const view = new DataView(bytes.buffer);
     for (let i = 0; i < samples.length; i++) view.setInt16(i * 2, samples[i], true);
     let binary = '';
     for (const byte of bytes) binary += String.fromCharCode(byte);
-    return { available: true, format: 'pcm16', sampleRate: SAMPLE_RATE, channels: 1, durationMs: samples.length * 1000 / SAMPLE_RATE, droppedDurationMs, data: btoa(binary) };
+    return { available: true, format: 'pcm16', sampleRate: SAMPLE_RATE, channels: 1, durationMs: samples.length * 1000 / SAMPLE_RATE, droppedDurationMs, data: btoa(binary), speakers, voices: own };
   }
   async function disconnect() {
     connected = false; allowed = false; failed = true; permissionState = 'disconnected';
@@ -472,6 +555,17 @@ export async function createBrowserReceive(onPcm: (pcm: Int16Array) => void, wor
           for (const event of ['mute', 'unmute', 'ended']) track.removeEventListener(event, update);
           update();
         } };
+      },
+      tap(track, onVoice) {
+        // The same worklet, one instance per member, so each voice arrives
+        // resampled exactly as the mix is and can be transcribed by itself.
+        const source = context.createMediaStreamSource(new MediaStream([track]));
+        const own = new AudioWorkletNode(context, 'clubhouse-receive', { channelCount: 1, channelCountMode: 'explicit', numberOfInputs: 1, numberOfOutputs: 1 });
+        own.port.onmessage = ({ data }: MessageEvent<unknown>) => { if (data instanceof Int16Array) onVoice(data); };
+        source.connect(own);
+        own.connect(silent);
+        own.port.postMessage(true);
+        return { disconnect() { own.port.onmessage = null; try { source.disconnect(); own.disconnect(); } catch {} } };
       },
       setActive(active) { enabled = active; update(); },
       async close() {
@@ -538,7 +632,7 @@ export interface MediaEngine {
   state(): AudioMediaState;
   setPermission(canPublish: unknown, options?: { revoked?: boolean }): Promise<AudioMediaState>;
   invalidate(reason: string, revoked?: boolean): Promise<void>;
-  readFrames(input?: { maxDurationMs?: number }): ReceiveFrames;
+  readFrames(input?: { maxDurationMs?: number; ignore?: number[]; voices?: boolean }): ReceiveFrames;
   publishFile(input: unknown): Promise<AudioMediaState>;
   publishAgent(input: unknown): Promise<AudioMediaState>;
   publishMicrophone(input: unknown): Promise<AudioMediaState>;
@@ -558,7 +652,11 @@ export async function callMediaEngine(engine: MediaEngine, method: AudioBridgeMe
       return engine.invalidate(input);
     case 'readFrames':
       if (input !== undefined && !isRecord(input)) throw new AudioRuntimeError('INVALID_AUDIO_INPUT');
-      return engine.readFrames({ maxDurationMs: duration(isRecord(input) ? input.maxDurationMs ?? 1000 : 1000, 5000) });
+      return engine.readFrames({
+        maxDurationMs: duration(isRecord(input) ? input.maxDurationMs ?? 1000 : 1000, 5000),
+        voices: isRecord(input) && input.voices === true,
+        ignore: isRecord(input) && Array.isArray(input.ignore) && input.ignore.length <= 200 && input.ignore.every((uid: unknown) => typeof uid === 'number' && Number.isSafeInteger(uid) && uid > 0) ? input.ignore as number[] : undefined,
+      });
     case 'publishFile': return engine.publishFile(input);
     case 'publishAgent': return engine.publishAgent(input);
     case 'publishMicrophone': return engine.publishMicrophone(input);

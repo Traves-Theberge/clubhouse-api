@@ -6,10 +6,21 @@ import { dirname, isAbsolute, join } from 'node:path';
 export type AudioMimeType = 'audio/wav' | 'audio/mpeg' | 'audio/ogg' | 'audio/webm' | 'audio/mp4';
 export type AudioPermission = 'receive' | 'microphone' | 'agent' | `file:${string}` | null;
 export interface ApprovedAudioFile { id: string; path: string; mimeType: AudioMimeType; sha256: string }
+export const ROOM_VISIBILITIES = ['dm', 'house', 'friend', 'friend_of_friend', 'public', 'social', 'closed', 'club'] as const;
+export type RoomVisibility = (typeof ROOM_VISIBILITIES)[number];
 export interface AudioGrant {
-  channel: string; expiresAt: number; privateOnly: true; receive: boolean; microphone: boolean;
+  channel: string; expiresAt: number;
+  /**
+   * True for a grant to a private (`dm`) room, which is what a grant is unless
+   * the operator named a broader visibility. `visibility` is that name: the
+   * room must report exactly it when joined, so approving a community room
+   * never admits a public one. Absent means `dm`.
+   */
+  privateOnly: boolean; visibility?: RoomVisibility;
+  receive: boolean; microphone: boolean;
   agentAudio?: boolean; fileIds: string[];
 }
+export const grantVisibility = (grant: Pick<AudioGrant, 'visibility'>): RoomVisibility => grant.visibility ?? 'dm';
 export interface AudioPolicy { version: 1; grants: AudioGrant[]; files: ApprovedAudioFile[] }
 export interface AudioPolicyOptions { policyFile?: string; now?: () => number }
 
@@ -50,15 +61,15 @@ export async function loadAudioPolicy({ policyFile = AUDIO_POLICY_FILE, now = Da
   const channels = new Set<string>();
   const grants: AudioGrant[] = [];
   for (const grant of policy.grants as unknown[]) {
-    if (!closed(grant, ['channel', 'expiresAt', 'privateOnly', 'receive', 'microphone', 'agentAudio', 'fileIds']) || typeof grant.channel !== 'string' || !CHANNEL.test(grant.channel) || channels.has(grant.channel) || typeof grant.expiresAt !== 'number' || !Number.isSafeInteger(grant.expiresAt) || grant.expiresAt <= 0 || grant.expiresAt > now() + MAX_GRANT_MS || grant.privateOnly !== true || typeof grant.receive !== 'boolean' || typeof grant.microphone !== 'boolean' || (grant.agentAudio !== undefined && typeof grant.agentAudio !== 'boolean') || !Array.isArray(grant.fileIds) || new Set(grant.fileIds).size !== grant.fileIds.length || !grant.fileIds.every((id: unknown): id is string => typeof id === 'string' && ids.has(id))) invalid();
+    if (!closed(grant, ['channel', 'expiresAt', 'privateOnly', 'visibility', 'receive', 'microphone', 'agentAudio', 'fileIds']) || (grant.visibility !== undefined && !(ROOM_VISIBILITIES as readonly unknown[]).includes(grant.visibility)) || grant.privateOnly !== ((grant.visibility ?? 'dm') === 'dm') || typeof grant.channel !== 'string' || !CHANNEL.test(grant.channel) || channels.has(grant.channel) || typeof grant.expiresAt !== 'number' || !Number.isSafeInteger(grant.expiresAt) || grant.expiresAt <= 0 || grant.expiresAt > now() + MAX_GRANT_MS || typeof grant.receive !== 'boolean' || typeof grant.microphone !== 'boolean' || (grant.agentAudio !== undefined && typeof grant.agentAudio !== 'boolean') || !Array.isArray(grant.fileIds) || new Set(grant.fileIds).size !== grant.fileIds.length || !grant.fileIds.every((id: unknown): id is string => typeof id === 'string' && ids.has(id))) invalid();
     channels.add(grant.channel);
-    grants.push({ channel: grant.channel, expiresAt: grant.expiresAt, privateOnly: true, receive: grant.receive, microphone: grant.microphone, agentAudio: grant.agentAudio ?? false, fileIds: grant.fileIds });
+    grants.push({ channel: grant.channel, expiresAt: grant.expiresAt, privateOnly: grant.privateOnly as boolean, ...(grant.visibility !== undefined && grant.visibility !== 'dm' ? { visibility: grant.visibility as RoomVisibility } : {}), receive: grant.receive, microphone: grant.microphone, agentAudio: grant.agentAudio ?? false, fileIds: grant.fileIds });
   }
   return { version: 1, files, grants };
 }
 export function requireAudioGrant(policy: AudioPolicy, channel: string | null, permission: AudioPermission, now: () => number = Date.now): AudioGrant {
   const grant = policy.grants.find((entry) => entry.channel === channel && entry.expiresAt > now());
-  if (!grant) throw new AudioPolicyError('AUDIO_NOT_AUTHORIZED', 'The operator must authorize this private room locally before audio access.');
+  if (!grant) throw new AudioPolicyError('AUDIO_NOT_AUTHORIZED', 'The operator must authorize this room locally before audio access.');
   if (permission === 'receive' && !grant.receive) throw new AudioPolicyError('AUDIO_NOT_AUTHORIZED', 'Receiving audio is not authorized for this room.');
   if (permission === 'microphone' && !grant.microphone) throw new AudioPolicyError('AUDIO_NOT_AUTHORIZED', 'Microphone publishing is not authorized for this room.');
   if (permission === 'agent' && grant.agentAudio !== true) throw new AudioPolicyError('AUDIO_NOT_AUTHORIZED', 'Agent-generated audio publishing is not authorized for this room.');

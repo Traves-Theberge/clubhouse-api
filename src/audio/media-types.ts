@@ -28,6 +28,10 @@ export interface ReceiveFrames {
   durationMs: number;
   droppedDurationMs: number;
   data: string;
+  /** Remote uids with audible level at the moment of this read, loudest first. Absent on older bridges. */
+  speakers?: { uid: number; level: number }[];
+  /** Each audible member's own PCM16 (same rate, base64), when asked for with `voices`. Only while they are making sound. */
+  voices?: { uid: number; data: string }[];
 }
 export interface AudioDiagnostics {
   component?: string;
@@ -41,11 +45,13 @@ export interface AudioDiagnostics {
 export type AudioEvent = { type: 'state'; state: AudioMediaState } | { type: 'permission-revoked' | 'disconnected'; reason: string };
 export type AudioNotify = (event: AudioEvent) => unknown;
 export type AudioLifecycleCallback = (event: { reason: string }) => unknown;
-export interface AudioRuntimeOptions { onPermissionRevoked?: AudioLifecycleCallback; onDisconnected?: AudioLifecycleCallback }
+/** A room-wide control message about a member: who joined, left, or changed role. */
+export interface RoomMemberEvent { action: string; userId: number; profile?: Record<string, unknown> }
+export interface AudioRuntimeOptions { onPermissionRevoked?: AudioLifecycleCallback; onDisconnected?: AudioLifecycleCallback; onRoomMember?: (event: RoomMemberEvent) => void }
 export interface AudioRuntime {
   connect(input: ConnectionInput): Promise<AudioMediaState>;
   state(): AudioMediaState;
-  readFrames(input?: { maxDurationMs?: number }): Promise<ReceiveFrames>;
+  readFrames(input?: { maxDurationMs?: number; ignore?: number[]; voices?: boolean }): Promise<ReceiveFrames>;
   publishFile(input: EncodedAudioInput): Promise<AudioMediaState>;
   publishAgent(input: EncodedAudioInput): Promise<AudioMediaState>;
   publishMicrophone(input: MicrophoneInput): Promise<AudioMediaState>;

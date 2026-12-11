@@ -59,7 +59,13 @@ export async function createBrowserBridge(notify: AudioNotify): Promise<AudioBri
     const address = bridgeServer.address();
     if (!address || typeof address === 'string') throw new AudioRuntimeError('AUDIO_CONNECT_FAILED');
     origin = `http://127.0.0.1:${address.port}`;
-    const options: LaunchOptions = { headless: false, timeout: 30000, args: ['--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'] };
+    // The bridge is a real browser because that is what the RTC SDK runs in.
+    // By default it has a window. An embedding application that has its own
+    // can ask for none (`hidden`, Chrome's full headless mode) or for the
+    // window to be parked off-screen (`offscreen`, the same headed browser).
+    const mode = process.env.CLUBHOUSE_AUDIO_WINDOW;
+    const parked = mode === 'offscreen' ? ['--window-position=-32000,-32000', '--window-size=480,320'] : [];
+    const options: LaunchOptions = { headless: mode === 'hidden', timeout: 30000, args: ['--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', ...parked] };
     try { browser = await chromium.launch({ ...options, channel: 'chrome' }); }
     catch { browser = await chromium.launch(options); }
     const bridgeBrowser = browser;

@@ -6,7 +6,7 @@ import { compileContract, loadSpecification } from './contract.js';
 import { createAudioRuntime, type AudioRuntimeOptions, type AudioMediaState, type ConnectionInput } from './audio-runtime.js';
 import { acquireLocalLease, type LocalLease } from './rate-limit.js';
 import { AudioRuntimeError } from './audio/media-engine.js';
-import { AUDIO_POLICY_FILE, MAX_AUDIO_BYTES, AudioPolicyError, detectAudioMime, loadAudioPolicy, readApprovedAudio, requireAudioGrant, type ApprovedAudioFile, type AudioPermission, type AudioMimeType } from './audio-policy.js';
+import { AUDIO_POLICY_FILE, MAX_AUDIO_BYTES, AudioPolicyError, detectAudioMime, loadAudioPolicy, readApprovedAudio, requireAudioGrant, grantVisibility, type RoomVisibility, type ApprovedAudioFile, type AudioPermission, type AudioMimeType } from './audio-policy.js';
 import { actionableError, type ActionableErrorOptions } from './errors.js';
 import type { ApiEnvelope, ActionableError } from './api-types.js';
 import { createLocalTranscriber, TranscriptionError, type LocalTranscriber, type TranscriptionState, type TranscriptionResult } from './transcription.js';
@@ -21,10 +21,15 @@ export interface AgentStreamWriteState { bufferedMs: number }
 export interface ReceiveInput { transcribe?: boolean; chunkDurationMs?: number }
 export type ReceiveEvent =
   | { type: 'audio'; pcm: Buffer; format: 'pcm16'; sampleRate: 16000; channels: 1; startMs: number; durationMs: number }
+  /** Which members are audible changed. `userId`s as in `roster()`, loudest first; empty when the room fell silent. */
+  | { type: 'speakers'; speakers: { userId: number; level: number }[] }
+  /** One member's own audio, PCM16 16 kHz mono, sent only while they are making sound. Asked for with `voices(true)`. */
+  | { type: 'voice'; userId: number; pcm: Buffer }
   | ({ type: 'transcript'; timestampOrigin: 'receive-stream'; startMs: number; durationMs: number } & TranscriptionResult)
   | { type: 'error'; error: ActionableError }
   | { type: 'transcription-gap'; startMs: number; durationMs: number; reason: 'busy' };
 export interface LeaveFailure { code: string; httpStatus: number | null; requestAttempted: boolean; retryAfterMs: number | null }
+export interface RoomMember { userId: number; name: string; username: string; photoUrl: string; speaker: boolean; moderator: boolean }
 export interface AudioServiceState {
   channel: string | null; membership: 'none' | 'joining' | 'joined' | 'unknown'; remoteLeaveConfirmed: boolean; connecting: boolean;
   connected: boolean; publishing: boolean; source: AudioSource | null; canPublish: boolean;
@@ -38,7 +43,7 @@ export interface AudioStatus extends AudioServiceState {
 export interface AudioServiceRuntime {
   state(): AudioMediaState;
   connect(input: Omit<ConnectionInput, 'initialUsers'> & { initialUsers: unknown[] }): Promise<unknown>;
-  readFrames(input: { maxDurationMs: number }): Promise<unknown>;
+  readFrames(input: { maxDurationMs: number; ignore?: number[]; voices?: boolean }): Promise<unknown>;
   publishAgent(input: AgentAudioInput): Promise<unknown>;
   publishFile(input: AgentAudioInput): Promise<unknown>;
   publishMicrophone(input: MicrophoneAudioInput): Promise<unknown>;
@@ -62,6 +67,14 @@ export interface ReceiveIterator extends AsyncIterable<ReceiveEvent>, AsyncItera
 }
 export interface AudioService {
   state(): AudioServiceState;
+  /** Who is in the room, reduced to display fields: the join response, kept current by the room's own member events. */
+  roster(): RoomMember[];
+  /** The room's title as the join response gave it. Empty when not joined or untitled. */
+  title(): string;
+  /** Members whose audio is left out of what `receive()` yields, and who are never reported as speaking. Takes effect on the next read. */
+  ignore(userIds: number[]): void;
+  /** Also yield each audible member's own audio as `voice` events, for per-speaker transcription. Off by default. */
+  voices(on: boolean): void;
   status(): Promise<ApiEnvelope<AudioStatus>>;
   connect(args: { channel: string }): Promise<ApiEnvelope<AudioServiceState>>;
   receive(args?: ReceiveInput): ReceiveIterator;
@@ -96,6 +109,10 @@ export async function createAudioService({
   ...clientOptions
 }: AudioServiceOptions = {}): Promise<AudioService> {
   let channel: string | null = null, lease: LocalLease | null = null, privateJoin: unknown = null;
+  let members: RoomMember[] = [];
+  let topic = '';
+  let ignoredMembers: number[] = [];
+  let perMemberAudio = false;
   let transcriber: LocalTranscriber | null = null, transcriberPromise: Promise<LocalTranscriber> | null = null;
   let membership: AudioServiceState['membership'] = 'none', remoteLeaveConfirmed = true, epoch = 0, publishingEpoch = 0;
   let connecting = false, stopping: Promise<DisconnectedAudioState> | null = null;
@@ -119,6 +136,22 @@ export async function createAudioService({
   let cancelConnectionWait: (() => void) | null = null;
   function takePrivateJoin(): unknown { const joined = privateJoin; privateJoin = null; return joined; }
   const runtime = createRuntime({
+    onRoomMember({ action, userId: id, profile }) {
+      if (membership !== 'joined') return;
+      const at = members.findIndex((member) => member.userId === id);
+      const text = (value: unknown) => (typeof value === 'string' ? value.slice(0, 200) : '');
+      if (action === 'leave_channel' || action === 'remove_from_channel') { if (at >= 0) members.splice(at, 1); return; }
+      if (at < 0) {
+        if (!profile || members.length >= 1000) return;
+        members.push({ userId: id, name: text(profile.name), username: text(profile.username), photoUrl: /^https:\/\//.test(text(profile.photo_url)) ? text(profile.photo_url) : '', speaker: action === 'add_speaker' || profile.is_speaker === true, moderator: profile.is_moderator === true });
+        return;
+      }
+      const member = members[at]!;
+      if (action === 'add_speaker') member.speaker = true;
+      else if (action === 'remove_speaker' || action === 'uninvite_speaker') member.speaker = false;
+      else if (action === 'make_moderator') member.moderator = true;
+      else if (action === 'join_channel' && profile) { member.speaker = profile.is_speaker === true; if (text(profile.name)) member.name = text(profile.name); }
+    },
     onPermissionRevoked() { publishingEpoch++; publishingFile = null; lastTransportEvent = 'stage-permission-revoked'; },
     onDisconnected({ reason }) {
       lastTransportEvent = ['control-disconnected', 'browser-closed', 'browser-crashed', 'rtc-disconnected', 'rtc-reconnecting', 'rtc-uid-banned', 'rtc-token-expired', 'rtc-shutdown-failed', 'receive-failed'].includes(reason) ? reason : 'transport-disconnected';
@@ -181,7 +214,7 @@ export async function createAudioService({
   }
   function clearTimers() { clearInterval(monitor); clearInterval(heartbeat); monitor = undefined; heartbeat = undefined; }
   async function disconnectLocal(reason = 'operator-disconnected'): Promise<DisconnectedAudioState> {
-    epoch++; publishingEpoch++; publishingFile = null; clearTimers();
+    epoch++; publishingEpoch++; publishingFile = null; clearTimers(); members = []; topic = '';
     cancelConnectionWait?.();
     const receivingCleanup = activeReceiver?.finish(new AudioPolicyError('AUDIO_CANCELLED', 'Receiving was cancelled by disconnect or grant revocation; queued audio and text were withheld.'));
     if (stopping) return stopping;
@@ -256,7 +289,14 @@ export async function createAudioService({
       try {
         await checkGrant('receive');
         if (ticket !== epoch) return;
-        const result = await api.call('active_ping', { channel });
+        // BUSY and RATE_LIMITED are this machine's own queue saying "not yet":
+        // the request was never sent, so presence has not failed. Ask again
+        // rather than leave the room over another caller's turn.
+        let result = await api.call('active_ping', { channel });
+        for (let tries = 0; tries < 8 && ticket === epoch && !result.ok && (result.error?.code === 'BUSY' || result.error?.code === 'RATE_LIMITED'); tries++) {
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          result = await api.call('active_ping', { channel });
+        }
         if (ticket === epoch && !result.ok) { lastError = result.error?.code ?? 'PRESENCE_FAILED'; await disconnectLocal('presence-unconfirmed'); }
       } catch { if (ticket === epoch) await disconnectLocal('presence-unconfirmed'); }
       finally { pinging = false; }
@@ -269,7 +309,7 @@ export async function createAudioService({
     if (connecting || stopping || lease || channel || runtime.state().connected || runtime.state().publishing) return fail('connect', 'AUDIO_BUSY', 'Disconnect existing or unconfirmed room membership and local media before connecting again.');
     connecting = true;
     const target = args.channel, ticket = ++epoch;
-    let joinAttempted = false, phase = 'operator-authorization', observedVisibilityType = 'unobserved';
+    let joinAttempted = false, phase = 'operator-authorization', observedVisibilityType = 'unobserved', requiredVisibilityType: RoomVisibility = 'dm';
     try {
       requireAudioGrant(await policy(), target, 'receive', now);
       phase = 'identity';
@@ -312,11 +352,23 @@ export async function createAudioService({
       membership = 'joined'; phase = 'join-response-contract';
       const joined = takePrivateJoin();
       if (ticket !== epoch) throw new AudioPolicyError('AUDIO_CANCELLED', 'The connection was cancelled; no audio is started.');
-      requireAudioGrant(await policy(), target, 'receive', now);
+      requiredVisibilityType = grantVisibility(requireAudioGrant(await policy(), target, 'receive', now));
       const visibilityType = record(joined) && record(joined.privacy_settings) ? joined.privacy_settings.type : undefined;
       observedVisibilityType = typeof visibilityType === 'string' && ['dm', 'house', 'friend', 'friend_of_friend', 'public', 'social', 'closed', 'club'].includes(visibilityType) ? visibilityType : 'unknown';
-      if (!record(joined) || joined.is_private !== true || joined.is_public_room === true || visibilityType !== 'dm' || joined.channel !== target) throw new AudioPolicyError('PRIVATE_ROOM_UNVERIFIED', 'The exact approved room must report privacy_settings.type="dm", is_private=true and no public-room assertion. Broader or missing visibility metadata is not accepted.');
+      if (requiredVisibilityType === 'dm') {
+        if (!record(joined) || joined.is_private !== true || joined.is_public_room === true || visibilityType !== 'dm' || joined.channel !== target) throw new AudioPolicyError('PRIVATE_ROOM_UNVERIFIED', 'The exact approved room must report privacy_settings.type="dm", is_private=true and no public-room assertion. Broader or missing visibility metadata is not accepted.');
+      } else if (!record(joined) || joined.channel !== target || visibilityType !== requiredVisibilityType) {
+        // The operator approved one named visibility. A room that reports any
+        // other — broader, narrower or none — is not the room they approved.
+        throw new AudioPolicyError('ROOM_VISIBILITY_MISMATCH', 'The approved room must report exactly the visibility the operator authorized. Missing or different visibility metadata is not accepted.');
+      }
       if (typeof joined.token !== 'string' || !joined.token || typeof joined.pubnub_token !== 'string' || !joined.pubnub_token || !Array.isArray(joined.users) || joined.users.length > 1000 || !(joined.users as unknown[]).some((user) => record(user) && user.user_id === userId)) throw new AudioPolicyError('AUDIO_JOIN_CONTRACT_UNKNOWN', 'The authenticated join did not provide the verified RTC/control contract and current identity. No audio is started.');
+      topic = typeof joined.topic === 'string' ? joined.topic.slice(0, 200) : '';
+      members = (joined.users as unknown[]).flatMap((user) => {
+        if (!record(user) || typeof user.user_id !== 'number') return [];
+        const text = (value: unknown) => (typeof value === 'string' ? value.slice(0, 200) : '');
+        return [{ userId: user.user_id, name: text(user.name), username: text(user.username), photoUrl: /^https:\/\//.test(text(user.photo_url)) ? text(user.photo_url) : '', speaker: user.is_speaker === true, moderator: user.is_moderator === true }];
+      });
       phase = 'rtc-connection';
       localShutdownConfirmed = false;
       await runtime.connect({ channel: target, userId, rtcToken: joined.token, pubnubToken: joined.pubnub_token, initialUsers: joined.users as unknown[] });
@@ -329,7 +381,7 @@ export async function createAudioService({
       await disconnectLocal('connection-failed');
       return describeError('connect', error, {
         phase, requestAttempted: joinAttempted,
-        ...(phase === 'join-response-contract' ? { context: { ...state(), requiredVisibilityType: 'dm', observedVisibilityType } } : {}),
+        ...(phase === 'join-response-contract' ? { context: { ...state(), requiredVisibilityType, observedVisibilityType } } : {}),
       });
     } finally {
       privateJoin = null; connecting = false;
@@ -459,7 +511,7 @@ export async function createAudioService({
     const ticket = epoch;
     let started = false, ended = false, cleanup: Promise<void> | null = null, timer: NodeJS.Timeout | undefined;
     let draining: Promise<void> | null = null, reading = false, wake: (() => void) | null = null;
-    let queue: ReceiveEvent[] = [], queuedBytes = 0, offsetBytes = 0, recognitionBusy = false;
+    let queue: ReceiveEvent[] = [], queuedBytes = 0, offsetBytes = 0, recognitionBusy = false, speakersKey = '';
     let accumulation: Buffer | null = null, accumulatedBytes = 0, chunkStartMs = 0, chunkOpenedAt = 0;
     const receiver = { finish };
     const current = () => !ended && activeReceiver === receiver && ticket === epoch && !closed;
@@ -528,13 +580,25 @@ export async function createAudioService({
       try {
         await checkGrant('receive'); ensureReceiving(ticket);
         if (!current()) return;
-        const frames = await runtime.readFrames({ maxDurationMs: 5000 });
+        const frames = await runtime.readFrames({ maxDurationMs: 5000, ignore: ignoredMembers, voices: perMemberAudio });
         if (!current()) return;
         await checkGrant('receive'); ensureReceiving(ticket);
         if (!current()) return;
         if (!record(frames)) throw new AudioPolicyError('AUDIO_RECEIVE_INVALID', 'The runtime returned an invalid PCM frame.');
         if (frames.droppedDurationMs !== undefined && (typeof frames.droppedDurationMs !== 'number' || !Number.isFinite(frames.droppedDurationMs) || frames.droppedDurationMs < 0)) throw new AudioPolicyError('AUDIO_RECEIVE_INVALID', 'The runtime returned an invalid receive-overflow counter.');
         if (typeof frames.droppedDurationMs === 'number' && frames.droppedDurationMs > 0) throw new AudioPolicyError('AUDIO_RECEIVE_OVERFLOW', 'The browser receive buffer overflowed. No discontinuous audio is emitted.');
+        if (Array.isArray(frames.speakers) && frames.speakers.length <= 8) {
+          const heard = (frames.speakers as unknown[]).flatMap((entry) => record(entry) && typeof entry.uid === 'number' && Number.isSafeInteger(entry.uid) && entry.uid > 0 && typeof entry.level === 'number' && entry.level >= 0 && entry.level <= 1 ? [{ userId: entry.uid, level: entry.level }] : []);
+          const key = heard.map((entry) => entry.userId).join(',');
+          if (key !== speakersKey) { speakersKey = key; enqueue({ type: 'speakers', speakers: heard }); }
+        }
+        if (perMemberAudio && Array.isArray(frames.voices) && frames.voices.length <= 64) {
+          for (const entry of frames.voices as unknown[]) {
+            if (!record(entry) || typeof entry.uid !== 'number' || !Number.isSafeInteger(entry.uid) || entry.uid <= 0 || typeof entry.data !== 'string' || entry.data.length > 280000 || !/^[A-Za-z0-9+/]*={0,2}$/.test(entry.data)) continue;
+            const voice = Buffer.from(entry.data, 'base64');
+            if (voice.byteLength && voice.byteLength % 2 === 0) enqueue({ type: 'voice', userId: entry.uid, pcm: voice });
+          }
+        }
         if (frames.available === false) {
           if (transcribe && accumulatedBytes && now() - chunkOpenedAt >= chunkBytes / 32) flushAggregation();
           return;
@@ -610,6 +674,10 @@ export async function createAudioService({
   }
   return {
     state, status, connect, receive,
+    roster: () => (membership === 'joined' ? members.map((member) => ({ ...member })) : []),
+    title: () => (membership === 'joined' ? topic : ''),
+    voices: (on) => { perMemberAudio = on === true; },
+    ignore: (userIds) => { ignoredMembers = [...new Set(userIds.filter((id) => Number.isSafeInteger(id) && id > 0))].slice(0, 200); },
     publishAgent: (args) => publish('agent', args),
     publishFile: (args) => publish('file', args),
     publishMicrophone: (args) => publish('microphone', args),

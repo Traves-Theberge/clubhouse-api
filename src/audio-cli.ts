@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, open, realpath } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { AUDIO_POLICY_FILE, MAX_AUDIO_BYTES, AudioPolicyError, detectAudioMime, loadAudioPolicy, saveAudioPolicy } from './audio-policy.js';
+import { AUDIO_POLICY_FILE, MAX_AUDIO_BYTES, ROOM_VISIBILITIES, AudioPolicyError, detectAudioMime, loadAudioPolicy, saveAudioPolicy, type RoomVisibility } from './audio-policy.js';
 import { acquireLocalLease } from './rate-limit.js';
 import { actionableError } from './errors.js';
 
@@ -11,12 +11,12 @@ class AudioCliError extends AudioPolicyError {
   constructor(message: string, failurePhase = phase) { super('AUDIO_CLI_FAILED', message); this.phase = failurePhase; }
 }
 
-const usage = 'Authorize: npm run audio:authorize -- --channel ROOM_ID --private-room-confirmed --receive [--agent-audio] [--microphone] [--file ABSOLUTE_AUDIO_FILE] [--minutes 15]\nRevoke: npm run audio:revoke -- --channel ROOM_ID (or --all)\nConfirm private visibility in the official app before authorization. Receive approval also authorizes joining and 45-second presence heartbeats. No command captures audio or contacts Clubhouse.';
+const usage = 'Authorize: npm run audio:authorize -- --channel ROOM_ID --private-room-confirmed --receive [--agent-audio] [--microphone] [--file ABSOLUTE_AUDIO_FILE] [--minutes 15]\nBroader room: replace --private-room-confirmed with --visibility public|house|club|social|closed|friend|friend_of_friend --room-visibility-confirmed. The room must report exactly that visibility when joined; everyone in it will be heard by, and will hear, the audio you authorize.\nRevoke: npm run audio:revoke -- --channel ROOM_ID (or --all)\nConfirm the visibility of the room in the official app before authorization. Receive approval also authorizes joining and 45-second presence heartbeats. No command captures audio or contacts Clubhouse.';
 async function main() {
   const [command, ...tokens] = process.argv.slice(2);
   const values = new Map<string, string | true>();
-  const boolean: Record<string, true> = { '--private-room-confirmed': true, '--receive': true, '--agent-audio': true, '--microphone': true, '--all': true };
-  const valued: Record<string, true> = { '--channel': true, '--file': true, '--minutes': true };
+  const boolean: Record<string, true> = { '--private-room-confirmed': true, '--room-visibility-confirmed': true, '--receive': true, '--agent-audio': true, '--microphone': true, '--all': true };
+  const valued: Record<string, true> = { '--channel': true, '--file': true, '--minutes': true, '--visibility': true };
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
     if (values.has(token)) throw new AudioCliError('Each flag may occur only once. Remove duplicate flags.');
@@ -31,7 +31,18 @@ async function main() {
   if (!['authorize', 'revoke'].includes(command)) throw new AudioCliError('Unknown command.');
   const channel = values.get('--channel');
   if (channel !== undefined && (typeof channel !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(channel))) throw new AudioCliError('Room IDs must contain 1–128 letters, digits, underscores or hyphens. Use the actual room identifier, not its title or a URL.');
-  if (command === 'authorize' && (!channel || !values.has('--private-room-confirmed') || !values.has('--receive') || values.has('--all'))) throw new AudioCliError('Authorization requires --channel, --private-room-confirmed and --receive; --all is only valid for revoke. Confirm private visibility in the official app first.');
+  const named = values.get('--visibility');
+  if (named !== undefined && (typeof named !== 'string' || !(ROOM_VISIBILITIES as readonly string[]).includes(named))) throw new AudioCliError(`--visibility must be one of: ${ROOM_VISIBILITIES.join(', ')}.`);
+  const visibility = (named ?? 'dm') as RoomVisibility;
+  // Two different statements, never interchangeable: "this room is private",
+  // or "I know this room is <visibility> and approve audio in it anyway".
+  const confirmed = visibility === 'dm'
+    ? values.has('--private-room-confirmed') && !values.has('--room-visibility-confirmed')
+    : values.has('--room-visibility-confirmed') && !values.has('--private-room-confirmed');
+  if (command === 'authorize' && (!channel || !values.has('--receive') || values.has('--all'))) throw new AudioCliError('Authorization requires --channel and --receive; --all is only valid for revoke.');
+  if (command === 'authorize' && !confirmed) throw new AudioCliError(visibility === 'dm'
+    ? 'A private room requires --private-room-confirmed. Confirm private visibility in the official app first. For a broader room, name it with --visibility and confirm with --room-visibility-confirmed.'
+    : `A ${visibility} room requires --visibility ${visibility} --room-visibility-confirmed, without --private-room-confirmed.`);
   if (command === 'revoke' && ((!channel && !values.has('--all')) || (channel && values.has('--all')) || [...values.keys()].some((key) => !['--channel', '--all'].includes(key)))) throw new AudioCliError('Revoke one room or all rooms.');
   const minutes = Number(values.get('--minutes') ?? 15);
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60) throw new AudioCliError('Approval duration must be 1–60 minutes.');
@@ -73,14 +84,14 @@ async function main() {
         fileIds.push(id);
       }
       const expiresAt = Date.now() + minutes * 60000;
-      policy.grants = [...policy.grants.filter((grant) => grant.channel !== channel), { channel, expiresAt, privateOnly: true, receive: true, microphone: values.has('--microphone'), agentAudio: values.has('--agent-audio'), fileIds }];
+      policy.grants = [...policy.grants.filter((grant) => grant.channel !== channel), { channel, expiresAt, privateOnly: visibility === 'dm', ...(visibility === 'dm' ? {} : { visibility }), receive: true, microphone: values.has('--microphone'), agentAudio: values.has('--agent-audio'), fileIds }];
     }
     const referenced = new Set(policy.grants.flatMap((grant) => grant.fileIds));
     policy.files = policy.files.filter((file) => referenced.has(file.id));
     if (policy.grants.length > 32 || policy.files.length > 32) throw new AudioCliError('At most 32 grants/files are supported. Revoke unused grants first.');
     phase = 'policy-write'; policyWriteAttempted = true;
     await saveAudioPolicy(policy);
-    process.stdout.write(`${JSON.stringify({ action: command, channel: channel ?? null, grants: policy.grants.map(({ channel, expiresAt, microphone, agentAudio, fileIds }) => ({ channel, expiresAt, microphone, agentAudio, fileIds })) }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ action: command, channel: channel ?? null, grants: policy.grants.map(({ channel, expiresAt, visibility, microphone, agentAudio, fileIds }) => ({ channel, expiresAt, visibility: visibility ?? 'dm', microphone, agentAudio, fileIds })) }, null, 2)}\n`);
   } finally {
     const released = await owned.lease.release();
     if (!released.ok) throw new AudioCliError('Audio policy ownership could not be released safely. The approval file may already have changed; stop concurrent commands and inspect its ownership record.', 'policy-ownership-release');

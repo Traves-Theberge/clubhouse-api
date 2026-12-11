@@ -11,7 +11,7 @@ export interface AudioControllerOptions extends AudioRuntimeOptions {
   createPubNub(configuration: ControlConfiguration): ControlClient;
 }
 // Transport and control SDK boundaries are injectable only in this internal module.
-export function createAudioController({ createBridge, createPubNub, onPermissionRevoked, onDisconnected }: AudioControllerOptions): AudioRuntime {
+export function createAudioController({ createBridge, createPubNub, onPermissionRevoked, onDisconnected, onRoomMember }: AudioControllerOptions): AudioRuntime {
   let bridge: AudioBridge | null = null, control: ControlClient | null = null, cache = disconnectedState(), connecting = false;
   let generation = 0, controlReady = false, needsReconnect = false, speaker = false, userId: number | undefined, topics: string[] = [];
   let pendingSubscriptionReject: ((error: AudioRuntimeError) => void) | null = null, pendingSubscriptionTimer: NodeJS.Timeout | undefined;
@@ -89,6 +89,13 @@ export function createAudioController({ createBridge, createPubNub, onPermission
     const targeted = event.channel === topics[1];
     const profile = isRecord(message.user_profile) ? message.user_profile : undefined;
     const id = message.action === 'join_channel' || message.action === 'add_speaker' ? profile?.user_id : message.user_id;
+    // The room's membership is live: everyone's comings, goings and role
+    // changes arrive here, not only this account's. Display only — nothing
+    // below treats them as permission.
+    if (!targeted && typeof message.action === 'string' && typeof id === 'number' && Number.isSafeInteger(id) && id > 0
+      && ['join_channel', 'leave_channel', 'add_speaker', 'remove_speaker', 'uninvite_speaker', 'make_moderator', 'remove_from_channel'].includes(message.action)) {
+      try { onRoomMember?.({ action: message.action, userId: id, profile }); } catch {}
+    }
     if (id !== userId && !(message.action === 'uninvite_speaker' && targeted)) return;
     if (message.action === 'leave_channel') { loseControl(); return; }
     if (message.action === 'add_speaker' || message.action === 'join_channel') {
@@ -109,8 +116,13 @@ export function createAudioController({ createBridge, createPubNub, onPermission
     const ticket = ++generation;
     userId = input.userId;
     topics = [`channel_all.${input.channel}`, `channel_user.${input.channel}.${input.userId}`];
-    // The HTTP snapshot predates subscription and cannot prove current stage permission.
-    speaker = false;
+    // The HTTP snapshot predates subscription and cannot prove current stage permission,
+    // so by default only a stage event seen after subscribing does. An account that was
+    // already on stage when it joined never gets that event; the operator can opt in to
+    // taking the join response's word for it with CLUBHOUSE_AUDIO_STAGE_FROM_JOIN=on.
+    // A later remove_speaker or uninvite_speaker still revokes it.
+    speaker = process.env.CLUBHOUSE_AUDIO_STAGE_FROM_JOIN === 'on'
+      && input.initialUsers.some((user) => user.user_id === input.userId && user.is_speaker === true);
     try {
       const created = await createBridge((event) => receiveEvent(event, ticket));
       if (ticket !== generation) {
@@ -164,7 +176,7 @@ export function createAudioController({ createBridge, createPubNub, onPermission
     return invoke('writeAgentAudio', { data: Buffer.from(input.pcm.buffer, input.pcm.byteOffset, input.pcm.byteLength).toString('base64') });
   }
   async function stopPublishing() { if (bridge) await invoke('stopPublishing'); return state(); }
-  async function readFrames(input: { maxDurationMs?: number } = {}) { duration(input.maxDurationMs ?? 1000, 5000); return invoke('readFrames', input); }
+  async function readFrames(input: { maxDurationMs?: number; ignore?: number[]; voices?: boolean } = {}) { duration(input.maxDurationMs ?? 1000, 5000); return invoke('readFrames', input); }
   async function disconnect() {
     if (disconnecting) return disconnecting;
     ++generation;

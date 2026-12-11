@@ -25,6 +25,8 @@ Report: **code; operation; phase; observed status or no response; known delay or
 
 For `PRIVATE_ROOM_UNVERIFIED`, inspect safe `context.requiredVisibilityType` and `context.observedVisibilityType`. The local gate requires `dm`; unknown values are withheld. Live open-access house rooms can return `is_private:true`, so that boolean does not establish exclusivity. Refusal starts no RTC media and attempts one membership cleanup; report any unconfirmed leave separately.
 
+For `ROOM_VISIBILITY_MISMATCH`, the grant named a visibility with `--visibility` and the joined room reported a different one. Compare `context.requiredVisibilityType` with `context.observedVisibilityType`; only the operator can revoke and re-authorize under the observed visibility.
+
 ## Unsafe browser diagnostic logging
 
 `BROWSER_LOGGING_UNSAFE` prevents browser login; audio uses `AUDIO_CONNECT_FAILED` with sanitized runtime reason `unsafe-browser-logging`. These errors identify unsafe host diagnostic configuration, not expired credentials, absent stage or room visibility.

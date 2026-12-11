@@ -20,7 +20,7 @@ import type { AudioMediaState, AudioRuntimeOptions } from '../src/audio-runtime.
 
 interface FixtureOptions {
   agentAudio?: boolean; noGrants?: boolean; stage?: boolean; audioLockDir?: string; frames?: unknown[];
-  userId?: unknown; joinedUserId?: unknown; joinedChannel?: string; private?: boolean; publicRoom?: boolean; visibilityType?: string | null;
+  userId?: unknown; joinedUserId?: unknown; joinedChannel?: string; private?: boolean; publicRoom?: boolean; visibilityType?: string | null; grantVisibility?: 'public' | 'house' | 'club';
   leaveBlocked?: boolean; meFailure?: ApiEnvelope; joinFailure?: ApiEnvelope; presenceFailure?: ApiEnvelope;
   disconnectFailure?: boolean;
   onMe?: () => void | Promise<void>; onJoin?: () => void | Promise<void>; onCancel?: () => void | Promise<void>; onRead?: () => void | Promise<void>;
@@ -59,7 +59,7 @@ async function fixture(t: TestContext, options: FixtureOptions = {}): Promise<Au
   const directory = await mkdtemp(join(tmpdir(), 'clubhouse-audio-policy-'));
   const policyFile = join(directory, 'audio-policy.json');
   let clock = 1000, hooks: AudioRuntimeOptions | undefined;
-  const grant: AudioGrant = { channel, expiresAt: 61000, privateOnly: true, receive: true, microphone: true, agentAudio: options.agentAudio === true, fileIds: [] };
+  const grant: AudioGrant = { channel, expiresAt: 61000, privateOnly: options.grantVisibility === undefined, ...(options.grantVisibility ? { visibility: options.grantVisibility } : {}), receive: true, microphone: true, agentAudio: options.agentAudio === true, fileIds: [] };
   const policy: AudioPolicy = { version: 1, files: [], grants: options.noGrants ? [] : [grant] };
   await saveAudioPolicy(policy, policyFile);
   const counters = { me: 0, joins: 0, leaves: 0, pings: 0, starts: 0, microphone: 0, file: 0, agent: 0, stops: 0, reads: 0, transcribers: 0, recognitions: 0, cancels: 0, closes: 0 };
@@ -217,6 +217,24 @@ test('protected me failure and missing membership identity never start RTC', asy
   assert.equal((await mismatch.service.connect({ channel })).error?.code, 'AUDIO_JOIN_CONTRACT_UNKNOWN');
   assert.equal(mismatch.counters.starts, 0);
   assert.equal(mismatch.counters.leaves, 1);
+});
+
+test('a grant naming a broader visibility admits exactly that visibility and nothing else', async (t) => {
+  const approved = await fixture(t, { grantVisibility: 'public', visibilityType: 'public', private: false });
+  const connected = await approved.service.connect({ channel });
+  assert.equal(connected.ok, true);
+  assert.equal(approved.counters.starts, 1);
+  for (const options of [
+    { visibilityType: 'house' }, { visibilityType: 'dm' }, { visibilityType: null }, { visibilityType: 'private-unrecognized-value' },
+    { visibilityType: 'public', joinedChannel: 'different-room' },
+  ]) {
+    const f = await fixture(t, { grantVisibility: 'public', ...options }), result = await f.service.connect({ channel });
+    assert.equal(result.error?.code, 'ROOM_VISIBILITY_MISMATCH');
+    assert.equal(f.counters.starts, 0);
+    assert.equal(f.counters.leaves, 1);
+    assert.equal(result.error?.details.context?.requiredVisibilityType, 'public');
+    assert.equal(JSON.stringify(result).includes('fixture-rtc-secret'), false);
+  }
 });
 
 test('only exact DM visibility permits RTC; broader, absent and contradictory privacy fails closed', async (t) => {
