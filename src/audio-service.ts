@@ -25,6 +25,8 @@ export type ReceiveEvent =
   | { type: 'speakers'; speakers: { userId: number; level: number }[] }
   /** One member's own audio, PCM16 16 kHz mono, sent only while they are making sound. Asked for with `voices(true)`. */
   | { type: 'voice'; userId: number; pcm: Buffer }
+  /** Something else happened in the room: a reaction, a chat message, a sound. `userId` is 0 when the message named nobody. */
+  | { type: 'signal'; action: string; userId: number; fields: Record<string, string | number | boolean> }
   | ({ type: 'transcript'; timestampOrigin: 'receive-stream'; startMs: number; durationMs: number } & TranscriptionResult)
   | { type: 'error'; error: ActionableError }
   | { type: 'transcription-gap'; startMs: number; durationMs: number; reason: 'busy' };
@@ -134,8 +136,15 @@ export async function createAudioService({
         ? createClient({ ...apiOptions, spec: apiOptions.spec })
         : createClient({ ...apiOptions, operations: compileContract(await loadSpecification()) });
   let cancelConnectionWait: (() => void) | null = null;
+  const signals: { action: string; userId: number; fields: Record<string, string | number | boolean> }[] = [];
   function takePrivateJoin(): unknown { const joined = privateJoin; privateJoin = null; return joined; }
   const runtime = createRuntime({
+    onRoomSignal(event) {
+      if (membership !== 'joined') return;
+      // Held for whoever is receiving; the oldest go first when nobody is.
+      if (signals.length >= 200) signals.shift();
+      signals.push(event);
+    },
     onRoomMember({ action, userId: id, profile }) {
       if (membership !== 'joined') return;
       const at = members.findIndex((member) => member.userId === id);
@@ -587,6 +596,7 @@ export async function createAudioService({
         if (!record(frames)) throw new AudioPolicyError('AUDIO_RECEIVE_INVALID', 'The runtime returned an invalid PCM frame.');
         if (frames.droppedDurationMs !== undefined && (typeof frames.droppedDurationMs !== 'number' || !Number.isFinite(frames.droppedDurationMs) || frames.droppedDurationMs < 0)) throw new AudioPolicyError('AUDIO_RECEIVE_INVALID', 'The runtime returned an invalid receive-overflow counter.');
         if (typeof frames.droppedDurationMs === 'number' && frames.droppedDurationMs > 0) throw new AudioPolicyError('AUDIO_RECEIVE_OVERFLOW', 'The browser receive buffer overflowed. No discontinuous audio is emitted.');
+        for (const signal of signals.splice(0)) enqueue({ type: 'signal', ...signal });
         if (Array.isArray(frames.speakers) && frames.speakers.length <= 8) {
           const heard = (frames.speakers as unknown[]).flatMap((entry) => record(entry) && typeof entry.uid === 'number' && Number.isSafeInteger(entry.uid) && entry.uid > 0 && typeof entry.level === 'number' && entry.level >= 0 && entry.level <= 1 ? [{ userId: entry.uid, level: entry.level }] : []);
           const key = heard.map((entry) => entry.userId).join(',');

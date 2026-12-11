@@ -47,7 +47,13 @@ export type AudioNotify = (event: AudioEvent) => unknown;
 export type AudioLifecycleCallback = (event: { reason: string }) => unknown;
 /** A room-wide control message about a member: who joined, left, or changed role. */
 export interface RoomMemberEvent { action: string; userId: number; profile?: Record<string, unknown> }
-export interface AudioRuntimeOptions { onPermissionRevoked?: AudioLifecycleCallback; onDisconnected?: AudioLifecycleCallback; onRoomMember?: (event: RoomMemberEvent) => void }
+/**
+ * Any other room-wide control message: an emoji or GIF reaction, a chat message, a reaction to one, a title change,
+ * and whatever the apps send that this client has no name for yet. `fields` is the message's own plain values, cut
+ * short, with anything that looks like a credential left out. Display only.
+ */
+export interface RoomSignalEvent { action: string; userId: number; fields: Record<string, string | number | boolean> }
+export interface AudioRuntimeOptions { onPermissionRevoked?: AudioLifecycleCallback; onDisconnected?: AudioLifecycleCallback; onRoomMember?: (event: RoomMemberEvent) => void; onRoomSignal?: (event: RoomSignalEvent) => void }
 export interface AudioRuntime {
   connect(input: ConnectionInput): Promise<AudioMediaState>;
   state(): AudioMediaState;

@@ -11,7 +11,7 @@ export interface AudioControllerOptions extends AudioRuntimeOptions {
   createPubNub(configuration: ControlConfiguration): ControlClient;
 }
 // Transport and control SDK boundaries are injectable only in this internal module.
-export function createAudioController({ createBridge, createPubNub, onPermissionRevoked, onDisconnected, onRoomMember }: AudioControllerOptions): AudioRuntime {
+export function createAudioController({ createBridge, createPubNub, onPermissionRevoked, onDisconnected, onRoomMember, onRoomSignal }: AudioControllerOptions): AudioRuntime {
   let bridge: AudioBridge | null = null, control: ControlClient | null = null, cache = disconnectedState(), connecting = false;
   let generation = 0, controlReady = false, needsReconnect = false, speaker = false, userId: number | undefined, topics: string[] = [];
   let pendingSubscriptionReject: ((error: AudioRuntimeError) => void) | null = null, pendingSubscriptionTimer: NodeJS.Timeout | undefined;
@@ -95,6 +95,28 @@ export function createAudioController({ createBridge, createPubNub, onPermission
     if (!targeted && typeof message.action === 'string' && typeof id === 'number' && Number.isSafeInteger(id) && id > 0
       && ['join_channel', 'leave_channel', 'add_speaker', 'remove_speaker', 'uninvite_speaker', 'make_moderator', 'remove_from_channel'].includes(message.action)) {
       try { onRoomMember?.({ action: message.action, userId: id, profile }); } catch {}
+    } else if (!targeted && onRoomSignal && typeof message.action === 'string' && /^[a-z0-9_.]{1,64}$/.test(message.action)) {
+      // Everything else the room says about itself: reactions, chat, and
+      // actions this client has never heard of. Passed on as plain values so
+      // a new kind of event is visible the first time it happens.
+      const actor = isRecord(message.action_user_profile) ? message.action_user_profile : undefined;
+      const from = [message.user_id, message.from_user_id, actor?.id, actor?.user_id, profile?.user_id].find((value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0);
+      const fields: Record<string, string | number | boolean> = {};
+      const secret = /token|secret|password|phone|email|auth/i;
+      const keep = (key: string, value: unknown) => {
+        if (Object.keys(fields).length >= 40 || secret.test(key)) return;
+        if (typeof value === 'string') fields[key] = value.slice(0, 500);
+        else if (typeof value === 'number' || typeof value === 'boolean') fields[key] = value;
+      };
+      for (const [key, value] of Object.entries(message)) {
+        if (key === 'action') continue;
+        // One level down, as "outer.inner": a reaction to a person names who
+        // reacted and who was reacted to in profiles of their own.
+        if (isRecord(value)) { for (const [inner, held] of Object.entries(value)) if (!secret.test(key)) keep(`${key}.${inner}`, held); }
+        else keep(key, value);
+      }
+      if (profile && typeof profile.name === 'string') fields.name = profile.name.slice(0, 200);
+      try { onRoomSignal({ action: message.action, userId: typeof from === 'number' ? from : 0, fields }); } catch {}
     }
     if (id !== userId && !(message.action === 'uninvite_speaker' && targeted)) return;
     if (message.action === 'leave_channel') { loseControl(); return; }
